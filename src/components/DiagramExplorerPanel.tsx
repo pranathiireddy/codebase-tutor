@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -87,7 +87,7 @@ function ArchitectureNode({ data }: NodeProps<Node<CustomNodeData>>) {
       title={visual.description}
       className={`min-w-[200px] max-w-[240px] rounded-lg border px-3 py-2.5 transition-all ${
         isSelected
-          ? 'border-sky-400 bg-[#E7F4FA] shadow-[0_0_0_1px_rgba(83,163,199,0.3)]'
+          ? 'border-sky-500 bg-white shadow-sm ring-1 ring-sky-500/30'
           : isPathHighlighted
             ? 'border-sky-500/70 bg-[#131B26]'
             : 'border-[#262C38] bg-[#141820] hover:border-[#3A4354]'
@@ -403,6 +403,28 @@ export function DiagramExplorerPanel({
   const [activeScenarioIdx, setActiveScenarioIdx] = useState(0);
   const [showGraphHelp, setShowGraphHelp] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as globalThis.Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowExportMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showExportMenu]);
 
   const renderExportSvg = async () => {
     if (!diagram) {
@@ -431,13 +453,14 @@ export function DiagramExplorerPanel({
 
   const handleExportPng = async () => {
     setShowExportMenu(false);
+    setExportError(null);
     try {
       const { svg, width, height } = await renderExportSvg();
       const imageUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
       const image = new Image();
       image.onerror = () => {
         URL.revokeObjectURL(imageUrl);
-        alert('Unable to render the diagram image for export.');
+        setExportError('Unable to render the diagram image for export.');
       };
       image.onload = () => {
         try {
@@ -456,33 +479,35 @@ export function DiagramExplorerPanel({
             if (blob) {
               downloadBlob(blob, getExportFilename('png'));
             } else {
-              alert('Your browser could not create a PNG image from this diagram.');
+              setExportError('Your browser could not create a PNG image from this diagram.');
             }
           }, 'image/png');
         } catch (err) {
-          alert(err instanceof Error ? err.message : 'Unable to export the diagram as PNG.');
+          setExportError(err instanceof Error ? err.message : 'Unable to export the diagram as PNG.');
         } finally {
           URL.revokeObjectURL(imageUrl);
         }
       };
       image.src = imageUrl;
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Unable to export the diagram as PNG.');
+      setExportError(err instanceof Error ? err.message : 'Unable to export the diagram as PNG.');
     }
   };
 
   const handleExportSvg = async () => {
     setShowExportMenu(false);
+    setExportError(null);
     try {
       const { svg } = await renderExportSvg();
       downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), getExportFilename('svg'));
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Unable to export the diagram as SVG.');
+      setExportError(err instanceof Error ? err.message : 'Unable to export the diagram as SVG.');
     }
   };
 
   const handleExportJson = () => {
     setShowExportMenu(false);
+    setExportError(null);
     if (!diagram) return;
     const blob = new Blob([JSON.stringify(diagram, null, 2)], { type: 'application/json;charset=utf-8' });
     downloadBlob(blob, getExportFilename('json'));
@@ -493,6 +518,7 @@ export function DiagramExplorerPanel({
     async function loadDiagram() {
       setLoading(true);
       setError(null);
+      setExportError(null);
       setSelectedEdge(null);
       setSelectedNode(null);
       setExpandedNodeDetails(null);
@@ -822,10 +848,12 @@ export function DiagramExplorerPanel({
             </button>
 
             {diagram && (
-              <div className="relative">
+              <div ref={exportMenuRef} className="relative">
                 <button
                   type="button"
                   onClick={() => setShowExportMenu((p) => !p)}
+                  aria-expanded={showExportMenu}
+                  aria-haspopup="menu"
                   className="flex items-center gap-1 rounded border border-[#232832] bg-[#141820] px-2.5 py-1 text-[11px] font-medium text-[#E6E9EF] hover:border-sky-500/50 cursor-pointer"
                   title="Export diagram data or mermaid markup"
                 >
@@ -834,9 +862,13 @@ export function DiagramExplorerPanel({
                 </button>
 
                 {showExportMenu && (
-                  <div className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-[#232832] bg-[#111419] p-1 shadow-xl z-50 space-y-1">
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-[#232832] bg-[#111419] p-1 shadow-xl z-50 space-y-1"
+                  >
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={handleExportPng}
                       className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#D1D5DB] hover:bg-[#1A1F28] hover:text-[#F3F4F6] cursor-pointer"
                     >
@@ -845,6 +877,7 @@ export function DiagramExplorerPanel({
                     </button>
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={handleExportSvg}
                       className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#D1D5DB] hover:bg-[#1A1F28] hover:text-[#F3F4F6] cursor-pointer"
                     >
@@ -853,6 +886,7 @@ export function DiagramExplorerPanel({
                     </button>
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={handleExportJson}
                       className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#D1D5DB] hover:bg-[#1A1F28] hover:text-[#F3F4F6] cursor-pointer"
                     >
@@ -875,6 +909,25 @@ export function DiagramExplorerPanel({
           </div>
         )}
       </div>
+
+      {exportError && (
+        <div
+          role="alert"
+          className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{exportError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            className="rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-rose-500/20 cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {showGraphHelp && (
         <div className="border-b border-[#232832] bg-[#0D1015] px-4 py-3 text-xs text-[#D1D5DB] space-y-2 shrink-0">

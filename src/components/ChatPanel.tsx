@@ -276,6 +276,9 @@ export function ChatPanel({
   const [speechState, setSpeechState] = useState<'idle' | 'loading' | 'playing'>('idle');
   const [speechEngineLabel, setSpeechEngineLabel] = useState<string>('');
   const [traceNotice, setTraceNotice] = useState<string | null>(null);
+  const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [pendingDeleteAction, setPendingDeleteAction] = useState<'single' | 'all' | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const previousScrollHeightRef = useRef<number | null>(null);
@@ -288,6 +291,11 @@ export function ChatPanel({
   const lastAutoReadIdRef = useRef<string | null>(null);
   const prevChatIdForAutoReadRef = useRef<string | null>(activeChatId);
   const prevMessageCountRef = useRef<number>(messages.length);
+
+  useEffect(() => {
+    setRenamingChatId(null);
+    setPendingDeleteAction(null);
+  }, [activeChatId]);
 
   const handleTraceToken = async (token: string, citations?: ChatCitation[]) => {
     if (!onTraceCode) return;
@@ -555,9 +563,11 @@ export function ChatPanel({
               type="button"
               onClick={() => {
                 stopSpeaking();
-                if (window.confirm('Delete all chats for this repository?')) onClearChat();
+                setRenamingChatId(null);
+                setPendingDeleteAction((prev) => (prev === 'all' ? null : 'all'));
               }}
               title="Delete all chats for this repository"
+              aria-label="Delete all chats for this repository"
               className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -596,12 +606,17 @@ export function ChatPanel({
           onClick={() => {
             const chat = chats.find((item) => item.id === activeChatId);
             if (!activeChatId || !chat) return;
-            const title = window.prompt('Rename chat', chat.title)?.trim();
-            if (title) onRenameChat(activeChatId, title);
+            setPendingDeleteAction(null);
+            if (renamingChatId === activeChatId) {
+              setRenamingChatId(null);
+            } else {
+              setRenamingChatId(activeChatId);
+              setRenameDraft(chat.title);
+            }
           }}
           title="Rename chat"
           aria-label="Rename chat"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40"
+          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40 cursor-pointer"
         >
           <Pencil className="h-3.5 w-3.5" />
         </button>
@@ -611,7 +626,7 @@ export function ChatPanel({
           onClick={() => activeChatId && onExportChat(activeChatId, 'json')}
           title="Export chat as JSON"
           aria-label="Export chat as JSON"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40"
+          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40 cursor-pointer"
         >
           <FileJson className="h-3.5 w-3.5" />
         </button>
@@ -621,7 +636,7 @@ export function ChatPanel({
           onClick={() => activeChatId && onExportChat(activeChatId, 'markdown')}
           title="Export chat as Markdown"
           aria-label="Export chat as Markdown"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40"
+          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40 cursor-pointer"
         >
           <FileText className="h-3.5 w-3.5" />
         </button>
@@ -629,15 +644,97 @@ export function ChatPanel({
           type="button"
           disabled={!activeChatId}
           onClick={() => {
-            if (activeChatId && window.confirm('Delete this chat?')) onDeleteChat(activeChatId);
+            if (!activeChatId) return;
+            setRenamingChatId(null);
+            setPendingDeleteAction((prev) => (prev === 'single' ? null : 'single'));
           }}
           title="Delete this chat"
           aria-label="Delete this chat"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-rose-300 disabled:opacity-40"
+          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-rose-300 disabled:opacity-40 cursor-pointer"
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {renamingChatId && renamingChatId === activeChatId && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = renameDraft.trim();
+            if (trimmed) {
+              onRenameChat(renamingChatId, trimmed);
+            }
+            setRenamingChatId(null);
+          }}
+          className="flex items-center gap-1.5 border-b border-[#232832] bg-[#0D1015] px-2.5 py-1.5"
+        >
+          <input
+            type="text"
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setRenamingChatId(null);
+              }
+            }}
+            placeholder="Chat title"
+            aria-label="New chat title"
+            autoFocus
+            className="min-w-0 flex-1 rounded border border-[#232832] bg-[#0B0D10] px-2 py-1 text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!renameDraft.trim()}
+            className="rounded bg-sky-500 px-2 py-1 text-[11px] font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-40 cursor-pointer"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={() => setRenamingChatId(null)}
+            className="rounded border border-[#232832] px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+
+      {pendingDeleteAction && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px]"
+        >
+          <span className="text-rose-300">
+            {pendingDeleteAction === 'all'
+              ? 'Delete all chats for this repository?'
+              : 'Delete this chat?'}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPendingDeleteAction(null)}
+              className="rounded border border-[#232832] px-2 py-0.5 text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const action = pendingDeleteAction;
+                setPendingDeleteAction(null);
+                if (action === 'all') {
+                  onClearChat();
+                } else if (activeChatId) {
+                  onDeleteChat(activeChatId);
+                }
+              }}
+              className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Active Workspace Focus Strip */}
       <div className="border-b border-[#232832] bg-[#0D1015] px-3.5 py-1.5 text-[11px] text-[#9CA3AF]">

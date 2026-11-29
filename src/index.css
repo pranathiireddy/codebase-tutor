@@ -47,12 +47,12 @@
 
 /* Monaco highlight decorations for evidence-grounded navigation */
 .ct-highlight-line {
-  background-color: rgba(66, 157, 199, 0.14) !important;
-  box-shadow: inset 2px 0 0 #429dc7;
+  background-color: rgba(40, 120, 156, 0.14) !important;
+  box-shadow: inset 3px 0 0 #28789c;
 }
 
 .ct-highlight-glyph {
-  background-color: #429dc7;
+  background-color: #28789c;
   width: 3px !important;
   margin-left: 3px;
 }
@@ -163,11 +163,59 @@ textarea[class~="bg-[#0B0D10]"] {
 }
 
 [class~="text-[#6B7280]"] {
-  color: #6d8491 !important;
+  color: #4e6978 !important;
 }
 
 [class~="text-[#4B5563]"] {
-  color: #748c99 !important;
+  color: #5a7483 !important;
+}
+
+[class~="text-emerald-400"],
+[class~="text-emerald-300"] {
+  color: #047857 !important;
+}
+
+[class~="bg-emerald-500/10"] {
+  background-color: rgba(5, 150, 105, 0.1) !important;
+}
+
+[class~="border-emerald-500/30"],
+[class~="border-emerald-500/40"] {
+  border-color: rgba(5, 150, 105, 0.35) !important;
+}
+
+[class~="text-amber-400"] {
+  color: #b45309 !important;
+}
+
+[class~="text-rose-300"],
+[class~="text-rose-400"],
+[class~="hover:text-rose-300"]:hover {
+  color: #be123c !important;
+}
+
+[class~="bg-rose-500/10"],
+[class~="bg-rose-950/30"] {
+  background-color: rgba(225, 29, 72, 0.08) !important;
+}
+
+[class~="border-rose-500/30"],
+[class~="border-rose-900/50"],
+[class~="border-rose-500/20"] {
+  border-color: rgba(225, 29, 72, 0.28) !important;
+}
+
+[class~="hover:border-rose-500"]:hover,
+[class~="hover:border-rose-500/50"]:hover {
+  border-color: rgba(190, 18, 60, 0.55) !important;
+}
+
+[class~="text-indigo-300"] {
+  color: #4338ca !important;
+}
+
+[class~="text-violet-300"] {
+  color: #6d28d9 !important;
 }
 
 [class~="border-[#232832]"],
@@ -283,7 +331,9 @@ body::selection {
 .guest-explore-button {
   background: linear-gradient(145deg, #d8edf6, #c2e2f0);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 6px rgba(59, 110, 135, 0.08);
-  font-family: var(--font-display);
+  font-family: var(--font-sans);
+  font-weight: 600;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
 }
 
 .guest-sign-in:hover,

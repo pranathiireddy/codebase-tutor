@@ -1371,7 +1371,7 @@ app.get('/api/repositories/:id/diagrams/:type', optionalAuth, (req: Request, res
     res.status(404).json({ error: 'Repository analysis is not ready yet.' });
     return;
   }
-  const diagram = data.diagrams[type];
+  const diagram = Object.hasOwn(data.diagrams, type) ? data.diagrams[type] : undefined;
   if (!diagram) {
     res.status(404).json({ error: `Unknown diagram type "${type}".` });
     return;
@@ -1382,16 +1382,16 @@ app.get('/api/repositories/:id/diagrams/:type', optionalAuth, (req: Request, res
 app.get('/api/repositories/:id/diagrams/:type/nodes/:nodeId', optionalAuth, (req: Request, res: Response) => {
   const id = String(req.params.id);
   const type = String(req.params.type) as DiagramType;
-  const nodeId = decodeURIComponent(String(req.params.nodeId));
+  const nodeId = String(req.params.nodeId);
   const user = getRequestUser(res);
   const data = getAnalyzedRepo(id, user?.id);
   if (!data) {
     res.status(404).json({ error: 'Repository analysis is not ready yet.' });
     return;
   }
-  const diagram = data.diagrams[type];
+  const diagram = Object.hasOwn(data.diagrams, type) ? data.diagrams[type] : undefined;
   const node = diagram?.nodes.find((n) => n.id === nodeId || n.graphNodeId === nodeId);
-  if (!node) {
+  if (!diagram || !node) {
     res.status(404).json({ error: 'Node not found in diagram.' });
     return;
   }

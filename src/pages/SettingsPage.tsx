@@ -8,6 +8,7 @@ import {
   KeyRound,
   GitBranch,
   Loader2,
+  Monitor,
   ShieldCheck,
   Trash2,
   ArrowRight,
@@ -53,6 +54,16 @@ interface GitHubSettingsStatus {
   installations: Array<{ installationId: string; accountLogin: string }>;
 }
 
+interface ActiveSessionItem {
+  idHash: string;
+  createdAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  ip: string | null;
+  userAgent: string | null;
+  current: boolean;
+}
+
 const PRESET_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
@@ -68,6 +79,7 @@ export function SettingsPage() {
     updatePreferences,
     preferencesError,
     user,
+    setSession,
     credentialStatus,
     setCredentialStatus,
   } = useApp();
@@ -97,6 +109,11 @@ export function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [sessions, setSessions] = useState<ActiveSessionItem[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionBusyId, setSessionBusyId] = useState<string | null>(null);
+  const [revokingAllSessions, setRevokingAllSessions] = useState(false);
 
   const loadSavedKeys = async () => {
     const res = await apiFetch('/api/settings/keys');
@@ -172,6 +189,31 @@ export function SettingsPage() {
       }
     }
     void loadGitHubSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadSessions() {
+      try {
+        const res = await apiFetch('/api/auth/sessions');
+        const data = await safeJson<{ sessions?: ActiveSessionItem[]; error?: string }>(res);
+        if (!res.ok) throw new Error(data.error || 'Unable to load active sessions.');
+        if (!cancelled) {
+          setSessions(data.sessions ?? []);
+          setSessionsError(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setSessionsError(error instanceof Error ? error.message : 'Unable to load active sessions.');
+        }
+      } finally {
+        if (!cancelled) setSessionsLoading(false);
+      }
+    }
+    void loadSessions();
     return () => {
       cancelled = true;
     };
@@ -488,6 +530,42 @@ export function SettingsPage() {
       setGithubActionError(error instanceof Error ? error.message : 'Unable to revoke GitHub App access.');
     } finally {
       setGithubBusy(false);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    setSessionBusyId(sessionId);
+    setSessionsError(null);
+    try {
+      const target = sessions.find((s) => s.idHash === sessionId);
+      const res = await apiFetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      });
+      const data = await safeJson<{ error?: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'Unable to revoke session.');
+      if (target?.current) {
+        setSession(null);
+        return;
+      }
+      setSessions((prev) => prev.filter((s) => s.idHash !== sessionId));
+    } catch (error) {
+      setSessionsError(error instanceof Error ? error.message : 'Unable to revoke session.');
+    } finally {
+      setSessionBusyId(null);
+    }
+  };
+
+  const handleLogoutEverywhere = async () => {
+    setRevokingAllSessions(true);
+    setSessionsError(null);
+    try {
+      const res = await apiFetch('/api/auth/logout-everywhere', { method: 'POST' });
+      const data = await safeJson<{ error?: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'Unable to sign out all sessions.');
+      setSession(null);
+    } catch (error) {
+      setSessionsError(error instanceof Error ? error.message : 'Unable to sign out all sessions.');
+      setRevokingAllSessions(false);
     }
   };
 
@@ -1081,6 +1159,70 @@ export function SettingsPage() {
               {clearing ? 'Clearing...' : 'Clear Cache'}
             </button>
           </div>
+        </section>
+
+        {/* Active Sessions */}
+        <section className="space-y-4 rounded-xl border border-[#232832] bg-[#111419] p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232832] pb-4">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-[#F3F4F6]">
+                <Monitor className="h-4 w-4 text-sky-400" />
+                <span>Active Sessions</span>
+              </h2>
+              <p className="mt-1 text-[11px] text-[#9CA3AF]">
+                Manage browsers currently signed in to your account.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={revokingAllSessions || sessions.length === 0}
+              onClick={() => void handleLogoutEverywhere()}
+              className="rounded border border-[#3B414D] px-3 py-1.5 text-xs font-medium text-[#D1D5DB] hover:border-rose-500 hover:text-rose-300 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {revokingAllSessions ? 'Signing out...' : 'Sign out everywhere'}
+            </button>
+          </div>
+
+          {sessionsError && (
+            <div role="alert" className="rounded border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+              {sessionsError}
+            </div>
+          )}
+
+          {sessionsLoading ? (
+            <div className="text-xs text-[#9CA3AF]">Loading active sessions...</div>
+          ) : sessions.length === 0 ? (
+            <div className="text-xs text-[#9CA3AF]">No active sessions found.</div>
+          ) : (
+            <div className="divide-y divide-[#232832] rounded-lg border border-[#232832] bg-[#0B0D10]">
+              {sessions.map((session) => (
+                <div key={session.idHash} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#E6E9EF]">
+                      <span className="truncate">{session.userAgent || 'Browser session'}</span>
+                      {session.current && (
+                        <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300 shrink-0">
+                          Current
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#9CA3AF]">
+                      {session.ip ? `${session.ip} · ` : ''}
+                      Last active {new Date(session.lastSeenAt).toLocaleString()}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sessionBusyId === session.idHash}
+                    onClick={() => void handleRevokeSession(session.idHash)}
+                    className="rounded border border-[#3B414D] px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:border-rose-500 hover:text-rose-300 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {sessionBusyId === session.idHash ? 'Revoking...' : session.current ? 'Sign out' : 'Revoke'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </main>
     </div>

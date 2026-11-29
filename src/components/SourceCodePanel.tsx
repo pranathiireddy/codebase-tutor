@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import Editor, { type OnMount } from '@monaco-editor/react';
+import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react';
 import type * as MonacoType from 'monaco-editor';
 import {
   Braces,
@@ -95,6 +95,26 @@ export function SourceCodePanel({
 
     editor.setPosition({ lineNumber: start, column: 1 });
     editor.revealLineInCenter(start);
+  };
+
+  const handleBeforeMount: BeforeMount = (monaco) => {
+    monaco.editor.defineTheme('plupus-light', {
+      base: 'vs',
+      inherit: true,
+      rules: [],
+      colors: {
+        'editor.background': '#f7fbfd',
+        'editor.foreground': '#172d3a',
+        'editorLineNumber.foreground': '#6d8491',
+        'editorLineNumber.activeForeground': '#172d3a',
+        'editor.lineHighlightBackground': '#e8f3f8',
+        'editor.selectionBackground': '#bce0f0',
+        'editor.inactiveSelectionBackground': '#d8ecf5',
+        'editorGutter.background': '#eff7fb',
+        'editorIndentGuide.background': '#dcebf2',
+        'editorIndentGuide.activeBackground': '#b4d3e3',
+      },
+    });
   };
 
   const handleMount: OnMount = (editor, monaco) => {
@@ -270,7 +290,7 @@ export function SourceCodePanel({
           </button>
 
           <a
-            href={`${repoUrl}/blob/HEAD/${file.path}`}
+            href={`${repoUrl}/blob/HEAD/${file.path.split('/').map(encodeURIComponent).join('/')}`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1 rounded border border-[#232832] px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] transition-colors whitespace-nowrap shrink-0"
@@ -373,7 +393,8 @@ export function SourceCodePanel({
           path={file.path}
           language={toMonacoLanguage(file.language, file.path)}
           value={content}
-          theme="vs-dark"
+          theme="plupus-light"
+          beforeMount={handleBeforeMount}
           onMount={handleMount}
           options={{
             readOnly: true,

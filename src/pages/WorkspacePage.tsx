@@ -141,6 +141,17 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const [importUrl, setImportUrl] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!showImportModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowImportModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showImportModal]);
+
   // Resizable panel widths (percentages)
   const [leftWidth, setLeftWidth] = useState(26);
   const [midWidth, setMidWidth] = useState(20);
@@ -1331,6 +1342,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
               target="_blank"
               rel="noopener noreferrer"
               title="Open repository on GitHub"
+              aria-label="Open repository on GitHub"
               className="rounded border border-[#232832] p-1.5 text-[#9CA3AF] hover:text-[#E6E9EF]"
             >
               <ExternalLink className="h-3.5 w-3.5" />
@@ -1376,7 +1388,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             </button>}
             <Link
               to="/"
-              className="rounded-md border border-[#232832] px-3.5 py-2 text-xs text-[#D1D5DB] hover:text-white"
+              className="rounded-md border border-[#232832] px-3.5 py-2 text-xs text-[#D1D5DB] hover:text-[#E6E9EF]"
             >
               Back to Explore
             </Link>
@@ -1594,14 +1606,27 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
 
       {/* Quick Import Modal */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#232832] bg-[#111419] p-5 space-y-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowImportModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quick-import-title"
+            className="w-full max-w-md rounded-xl border border-[#232832] bg-[#111419] p-5 space-y-4 shadow-xl"
+          >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#F3F4F6]">Import GitHub Repository</h3>
+              <h3 id="quick-import-title" className="text-sm font-semibold text-[#F3F4F6]">
+                Import GitHub Repository
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowImportModal(false)}
-                className="text-xs text-[#9CA3AF] hover:text-white cursor-pointer"
+                aria-label="Close import modal"
+                className="text-xs text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
               >
                 Close
               </button>
@@ -1620,7 +1645,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 <button
                   type="button"
                   onClick={() => setShowImportModal(false)}
-                  className="rounded-md border border-[#232832] px-3 py-1.5 text-xs text-[#9CA3AF] hover:text-white cursor-pointer"
+                  className="rounded-md border border-[#232832] px-3 py-1.5 text-xs text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
                 >
                   Cancel
                 </button>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -82,6 +82,7 @@ function TreeBranch({
         <button
           type="button"
           onClick={() => onToggleDir(node.path)}
+          aria-expanded={isExpanded}
           style={{ paddingLeft: `${depth * 12 + 8}px` }}
           className="flex w-full items-center gap-1.5 py-1 pr-2 text-left text-xs text-[#D1D5DB] hover:bg-[#1A1F28] transition-colors cursor-pointer"
         >
@@ -168,6 +169,18 @@ export function FileExplorerPanel({
     });
     return initial;
   });
+
+  useEffect(() => {
+    setExpandedDirs(() => {
+      const next = new Set<string>();
+      tree.forEach((n) => {
+        if (n.type === 'tree' && !n.name.startsWith('.')) {
+          next.add(n.path);
+        }
+      });
+      return next;
+    });
+  }, [tree]);
 
   const selectedMeta = useMemo(
     () => filesMeta.find((f) => f.path === selectedFilePath) ?? null,

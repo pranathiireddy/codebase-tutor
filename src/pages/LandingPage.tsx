@@ -144,13 +144,13 @@ export function LandingPage() {
               <p className="mt-1 text-[13px] text-[#526D7C]">Interactive Codebase Understanding</p>
             </div>
 
-            <Link to="/login" className="guest-sign-in mt-6 inline-flex rounded-full border border-[#B8D3E0] px-4 py-1 text-[13px] text-[#172D3A]">
+            <Link to="/login" className="guest-sign-in mt-6 inline-flex items-center justify-center rounded-full border border-[#B8D3E0] px-5 py-1.5 text-xs text-[#172D3A]">
               Sign in
             </Link>
 
-            <div className="guest-demo-card mt-4 rounded-[1.75rem] border border-white/60 px-5 py-4 text-left sm:px-6">
+            <div className="guest-demo-card mt-5 rounded-[1.5rem] border border-white/60 px-5 py-4 text-left sm:px-6">
               <h2 className="text-[13px] font-semibold text-[#172D3A]">Try Plupus on a real repository</h2>
-              <p className="mt-1.5 truncate text-[11px] font-semibold text-[#263F4D]">
+              <p className="mt-1.5 truncate text-xs font-semibold text-[#263F4D]">
                 ponytail · github.com/DietrichGebert/ponytail ·{' '}
                 {ponytail?.stage === 'ready'
                   ? `Ready (commit ${ponytail.commitSha.slice(0, 7)})`
@@ -158,17 +158,17 @@ export function LandingPage() {
                     ? 'Temporarily unavailable'
                     : 'Preparing demo'}
               </p>
-              <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[#526D7C]">
+              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[#526D7C]">
                 {ponytail?.overview?.summary ||
                   ponytail?.description ||
                   'Explore a real open-source codebase with interactive diagrams, connected source code, and guided explanations.'}
               </p>
               {submitError && <p className="mt-2 text-xs text-rose-700">{submitError}</p>}
-              <div className="mt-2 flex justify-end">
+              <div className="mt-3 flex justify-end">
                 <button
                   type="button"
                   onClick={() => ponytail ? handleExploreDemo(ponytail) : navigate('/workspace/dietrichgebert__ponytail')}
-                  className="guest-explore-button rounded-full border border-[#B8D3E0] px-3 py-0.5 text-[10px] text-[#172D3A]"
+                  className="guest-explore-button rounded-full border border-[#B8D3E0] px-3.5 py-1.5 text-xs text-[#172D3A] cursor-pointer"
                 >
                   Explore Repository
                 </button>
@@ -185,7 +185,7 @@ export function LandingPage() {
               PLUPUS · Interactive Codebase Understanding
             </p>
             <h1
-              className="brand-wordmark text-4xl font-normal tracking-tight sm:text-5xl leading-[1.12]"
+              className="text-4xl font-semibold tracking-tight text-[#F9FAFB] sm:text-5xl leading-[1.12]"
               style={{ textWrap: 'balance' }}
             >
               Understand any codebase. Not just read it.
@@ -250,8 +250,8 @@ export function LandingPage() {
 
               <button
                 type="submit"
-                disabled={submitting || !user}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-[#F3F4F6] px-4 py-2 text-xs font-semibold text-[#0B0D10] hover:bg-white disabled:opacity-50 transition-colors cursor-pointer"
+                disabled={submitting}
+                className="flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-4 py-2.5 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 {submitting ? (
                   <>
