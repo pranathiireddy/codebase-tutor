@@ -13,7 +13,7 @@ import {
   PlayCircle,
   ArrowDownLeft,
   ArrowUpRight,
-  PanelLeftClose,
+  PanelLeft,
   CheckCircle2,
 } from 'lucide-react';
 import type { AnalyzedFileMeta, FileRole, FileTreeNode, GraphEdgeType } from '../types/codebase';
@@ -230,7 +230,7 @@ export function FileExplorerPanel({
               aria-label="Collapse File Explorer"
               className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
             >
-              <PanelLeftClose className="h-3.5 w-3.5" />
+              <PanelLeft className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>

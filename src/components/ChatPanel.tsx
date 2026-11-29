@@ -14,7 +14,7 @@ import {
   VolumeX,
   Square,
   Loader2,
-  PanelLeftClose,
+  PanelLeft,
   Plus,
   Pencil,
   FileJson,
@@ -505,15 +505,6 @@ export function ChatPanel({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={onCollapse}
-            title="Collapse Tutor Chat"
-            aria-label="Collapse Tutor Chat"
-            className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
-          >
-            <PanelLeftClose className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
             onClick={() => {
               const nextMode: VoiceEngineMode = voiceMode === 'lite' ? 'browser' : 'lite';
               setVoiceMode(nextMode);
@@ -574,6 +565,15 @@ export function ChatPanel({
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="Collapse Tutor Chat"
+            aria-label="Collapse Tutor Chat"
+            className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
+          >
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
