@@ -463,8 +463,8 @@ export function ChatPanel({
 
   return (
     <div
-      className={`flex h-full flex-col bg-[#111419] border-r transition-colors ${
-        isDraggingOver ? 'border-sky-500 ring-1 ring-inset ring-sky-500/50' : 'border-[#232832]'
+      className={`flex h-full flex-col bg-[#111419] transition-colors ${
+        isDraggingOver ? 'ring-2 ring-inset ring-sky-500/60' : ''
       }`}
       onDragEnter={(e) => {
         if (hasSnippetPayload(e.dataTransfer)) {

@@ -936,7 +936,7 @@ export function DiagramExplorerPanel({
             <button
               type="button"
               onClick={() => setShowGraphHelp(false)}
-              className="text-[11px] text-[#9CA3AF] hover:text-white cursor-pointer"
+              className="text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
             >
               Close Guide
             </button>

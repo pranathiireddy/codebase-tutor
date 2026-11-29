@@ -1251,7 +1251,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E6E9EF]">
       {/* Workspace Header Bar */}
-      <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232832] bg-[#111419] px-4">
+      <header className="relative z-30 mx-2 mt-2 flex h-12 shrink-0 items-center justify-between gap-4 rounded-2xl border border-[#232832] bg-[#111419] px-4">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/"
@@ -1397,8 +1397,8 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           </div>
         </div>
       ) : (
-        <div className="flex flex-1 min-h-0 overflow-hidden select-text">
-          <nav aria-label="Workspace navigation" className="flex h-full w-11 shrink-0 flex-col items-center gap-1 border-r border-[#232832] bg-[#111419] py-2">
+        <div className="flex flex-1 min-h-0 gap-2 overflow-hidden p-2 select-text">
+          <nav aria-label="Workspace navigation" className="flex h-full w-11 shrink-0 flex-col items-center gap-1 rounded-2xl border border-[#232832] bg-[#111419] py-2">
             <Link
               to="/"
               title="Home"
@@ -1445,13 +1445,13 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             </Link>
           </nav>
 
-          <div ref={containerRef} className="flex min-w-0 flex-1 overflow-hidden">
+          <div ref={containerRef} className="flex min-w-0 flex-1 gap-1 overflow-hidden">
 
           {/* Panel A: Chat */}
           {!chatCollapsed && (
-            <div style={{ width: `${leftWidth}%` }} className="h-full min-w-[240px] shrink-0">
+            <div style={{ width: `${leftWidth}%` }} className="h-full min-w-[240px] shrink-0 overflow-hidden rounded-2xl border border-[#232832]">
               {readOnly ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 border-r border-[#232832] bg-[#111419] p-6 text-center">
+                <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#111419] p-6 text-center">
                   <MessageSquare className="h-6 w-6 text-sky-400" />
                   <h2 className="text-sm font-semibold text-[#F3F4F6]">Explore the featured demo</h2>
                   <p className="text-xs leading-relaxed text-[#9CA3AF]">
@@ -1509,12 +1509,13 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
 
           {/* Panel B: File Explorer */}
           {!filesCollapsed && (
-            <div style={{ width: `${midWidth}%` }} className="h-full min-w-[200px] shrink-0">
+            <div style={{ width: `${midWidth}%` }} className="flex h-full min-w-[200px] shrink-0 flex-col overflow-hidden rounded-2xl border border-[#232832]">
               {progressError && (
                 <p role="alert" className="border-b border-rose-900/50 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-300">
                   {progressError}
                 </p>
               )}
+              <div className="min-h-0 flex-1">
               <FileExplorerPanel
                 tree={tree}
                 filesMeta={filesMeta}
@@ -1526,6 +1527,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 incomingDeps={fileData?.incomingDependencies ?? []}
                 outgoingDeps={fileData?.outgoingDependencies ?? []}
               />
+              </div>
             </div>
           )}
 
@@ -1537,12 +1539,12 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
               onMouseDown={() => {
                 draggingDivider.current = 'mid';
               }}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
+              className="w-1 shrink-0 cursor-col-resize rounded-full bg-transparent hover:bg-sky-500/40 transition-colors"
             />
           )}
 
           {/* Panel C: Code & Visual Exploration */}
-          <div className="flex-1 h-full min-w-[360px]">
+          <div className="flex-1 h-full min-w-[360px] overflow-hidden rounded-2xl border border-[#232832]">
             {explorationMode === 'diagrams' ? (
               <DiagramExplorerPanel
                 repositoryId={repository.id}

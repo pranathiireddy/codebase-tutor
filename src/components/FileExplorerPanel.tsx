@@ -84,7 +84,7 @@ function TreeBranch({
           onClick={() => onToggleDir(node.path)}
           aria-expanded={isExpanded}
           style={{ paddingLeft: `${depth * 12 + 8}px` }}
-          className="flex w-full items-center gap-1.5 py-1 pr-2 text-left text-xs text-[#D1D5DB] hover:bg-[#1A1F28] transition-colors cursor-pointer"
+          className="mx-1.5 flex w-[calc(100%-0.75rem)] items-center gap-1.5 rounded-lg py-1 pr-2 text-left text-xs text-[#D1D5DB] hover:bg-[#1A1F28] transition-colors cursor-pointer"
         >
           {isExpanded ? (
             <ChevronDown className="h-3.5 w-3.5 text-[#6B7280] shrink-0" />
@@ -123,7 +123,7 @@ function TreeBranch({
       onClick={() => onSelectFile(node.path)}
       style={{ paddingLeft: `${depth * 12 + 24}px` }}
       title={node.path}
-      className={`flex w-full items-center justify-between gap-2 py-1 pr-2 text-left text-xs transition-colors cursor-pointer ${
+      className={`mx-1.5 flex w-[calc(100%-0.75rem)] items-center justify-between gap-2 rounded-lg py-1 pr-2 text-left text-xs transition-colors cursor-pointer ${
         isSelected
           ? 'bg-sky-500/15 text-sky-200 font-medium'
           : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
@@ -211,7 +211,7 @@ export function FileExplorerPanel({
   };
 
   return (
-    <div className="flex h-full flex-col bg-[#111419] border-r border-[#232832]">
+    <div className="flex h-full flex-col bg-[#111419]">
       {/* Header */}
       <div className="border-b border-[#232832] px-3 py-2.5">
         <div className="flex items-center justify-between mb-2">
@@ -282,7 +282,7 @@ export function FileExplorerPanel({
                   key={f.path}
                   type="button"
                   onClick={() => onSelectFile(f.path)}
-                  className={`flex w-full flex-col gap-0.5 px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                  className={`mx-1.5 flex w-[calc(100%-0.75rem)] flex-col gap-0.5 rounded-lg px-3 py-1.5 text-left transition-colors cursor-pointer ${
                     isSel ? 'bg-sky-500/15 text-sky-200' : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
                   }`}
                 >
