@@ -19,6 +19,7 @@ import { FileExplorerPanel } from '../components/FileExplorerPanel';
 import { SourceCodePanel } from '../components/SourceCodePanel';
 import { DiagramExplorerPanel } from '../components/DiagramExplorerPanel';
 import { OverviewWalkthroughPanel } from '../components/OverviewWalkthroughPanel';
+import { ThemedSelect } from '../components/ThemedSelect';
 import { useApp } from '../context/AppContext';
 import { apiFetch, safeJson } from '../utils/api';
 import type {
@@ -1250,7 +1251,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E6E9EF]">
       {/* Workspace Header Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232832] bg-[#111419] px-4">
+      <header className="relative z-30 flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232832] bg-[#111419] px-4">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/"
@@ -1263,21 +1264,22 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           <span className="text-[#323947]">/</span>
 
           {/* Repository Switcher */}
-          <select
-            aria-label="Select repository"
+          <ThemedSelect
+            ariaLabel="Select repository"
             value={targetRepoId}
-            onChange={(e) => navigate(`/workspace/${encodeURIComponent(e.target.value)}`)}
-            className="max-w-[240px] rounded border border-[#232832] bg-[#0B0D10] px-2.5 py-1 font-mono text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
-          >
-            {repositories.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.fullName} {r.isFeaturedDemo ? '(Demo)' : ''}
-              </option>
-            ))}
-            {!repositories.some((r) => r.id === targetRepoId) && (
-              <option value={targetRepoId}>{formatRepoIdLabel(targetRepoId)}</option>
-            )}
-          </select>
+            onChange={(nextRepoId) => navigate(`/workspace/${encodeURIComponent(nextRepoId)}`)}
+            options={[
+              ...repositories.map((r) => ({
+                value: r.id,
+                label: `${r.fullName}${r.isFeaturedDemo ? ' (Demo)' : ''}`,
+              })),
+              ...(!repositories.some((r) => r.id === targetRepoId)
+                ? [{ value: targetRepoId, label: formatRepoIdLabel(targetRepoId) }]
+                : []),
+            ]}
+            className="w-[220px] max-w-[240px]"
+            buttonClassName="px-2.5 py-1 font-mono text-xs"
+          />
 
           {!readOnly && <button
             type="button"

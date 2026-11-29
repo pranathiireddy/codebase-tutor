@@ -144,7 +144,7 @@ export function LandingPage() {
               <p className="mt-1 text-[13px] text-[#526D7C]">Interactive Codebase Understanding</p>
             </div>
 
-            <Link to="/login" className="guest-sign-in mt-6 inline-flex items-center justify-center rounded-full border border-[#B8D3E0] px-5 py-1.5 text-xs text-[#172D3A]">
+            <Link to="/login" className="guest-sign-in font-sans font-semibold mt-6 inline-flex items-center justify-center rounded-full border border-[#B8D3E0] px-5 py-1.5 text-xs text-[#172D3A]">
               Sign in
             </Link>
 
@@ -168,7 +168,7 @@ export function LandingPage() {
                 <button
                   type="button"
                   onClick={() => ponytail ? handleExploreDemo(ponytail) : navigate('/workspace/dietrichgebert__ponytail')}
-                  className="guest-explore-button rounded-full border border-[#B8D3E0] px-3.5 py-1.5 text-xs text-[#172D3A] cursor-pointer"
+                  className="guest-explore-button font-sans font-semibold rounded-full border border-[#B8D3E0] px-3.5 py-1.5 text-xs text-[#172D3A] cursor-pointer"
                 >
                   Explore Repository
                 </button>

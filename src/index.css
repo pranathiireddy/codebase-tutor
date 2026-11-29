@@ -3,6 +3,11 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-sans: 'Onest', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 @layer base {
   :root {
     --font-sans: 'Onest', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -331,7 +336,7 @@ body::selection {
 .guest-explore-button {
   background: linear-gradient(145deg, #d8edf6, #c2e2f0);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 6px rgba(59, 110, 135, 0.08);
-  font-family: var(--font-sans);
+  font-family: 'Onest', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
   font-weight: 600;
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
 }
@@ -348,6 +353,11 @@ body::selection {
 
 input, select, textarea {
   color-scheme: light;
+}
+
+select, select option {
+  background-color: #eef7fb;
+  color: #172d3a;
 }
 
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {

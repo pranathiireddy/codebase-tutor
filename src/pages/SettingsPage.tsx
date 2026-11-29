@@ -14,6 +14,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { TopNav } from '../components/TopNav';
+import { ThemedSelect } from '../components/ThemedSelect';
 import { useApp } from '../context/AppContext';
 import type { DiagramType } from '../types/codebase';
 import { apiFetch, safeJson } from '../utils/api';
@@ -896,22 +897,22 @@ export function SettingsPage() {
                   <label htmlFor="gemini-model" className="block text-xs font-medium text-[#D1D5DB] mb-1">
                     Gemini Model
                   </label>
-                  <select
+                  <ThemedSelect
                     id="gemini-model"
+                    ariaLabel="Gemini Model"
                     value={modelPreset}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setModelPreset(next);
-                    }}
-                    className="w-full rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 font-mono text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
-                  >
-                    <option value="gemini-4-hydrogen">gemini-4-hydrogen (Default)</option>
-                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
-                    <option value="gemini-2.5-flash">gemini-2.5-flash (Public API key)</option>
-                    <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Public API key)</option>
-                    <option value="gemini-2.5-pro">gemini-2.5-pro (Public API key)</option>
-                    <option value="custom">Custom model ID...</option>
-                  </select>
+                    onChange={setModelPreset}
+                    options={[
+                      { value: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen (Default)' },
+                      { value: 'gemini-3.1-flash-lite', label: 'gemini-3.1-flash-lite' },
+                      { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Public API key)' },
+                      { value: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite (Public API key)' },
+                      { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro (Public API key)' },
+                      { value: 'custom', label: 'Custom model ID...' },
+                    ]}
+                    className="w-full"
+                    buttonClassName="px-3 py-1.5 font-mono text-xs"
+                  />
                 </div>
                 {modelPreset === 'custom' && (
                   <div>
@@ -1058,17 +1059,16 @@ export function SettingsPage() {
               </label>
               <p className="text-[11px] text-[#9CA3AF]">Adjust monospace font size in the read-only Monaco viewer.</p>
             </div>
-            <select
+            <ThemedSelect
               id="font-size"
-              value={preferences.editorFontSize}
-              onChange={(e) => updatePreferences({ editorFontSize: Number(e.target.value) })}
-              className="rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 font-mono text-xs text-[#E6E9EF]"
-            >
-              <option value={12}>12 px</option>
-              <option value={13}>13 px</option>
-              <option value={14}>14 px</option>
-              <option value={15}>15 px</option>
-            </select>
+              ariaLabel="Code Viewer Font Size"
+              value={String(preferences.editorFontSize)}
+              onChange={(val) => updatePreferences({ editorFontSize: Number(val) })}
+              options={[12, 13, 14, 15].map((size) => ({ value: String(size), label: `${size} px` }))}
+              className="w-28 shrink-0"
+              buttonClassName="px-3 py-1.5 font-mono text-xs"
+              menuAlign="right"
+            />
           </div>
 
           <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
@@ -1078,19 +1078,23 @@ export function SettingsPage() {
               </label>
               <p className="text-[11px] text-[#9CA3AF]">Select which diagram opens first in the exploration panel.</p>
             </div>
-            <select
+            <ThemedSelect
               id="default-diagram"
+              ariaLabel="Default Diagram View"
               value={preferences.defaultDiagramType}
-              onChange={(e) => updatePreferences({ defaultDiagramType: e.target.value as DiagramType })}
-              className="rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 text-xs text-[#E6E9EF]"
-            >
-              <option value="system_architecture">System Architecture</option>
-              <option value="data_flow">Data Flow</option>
-              <option value="sequence">Sequence Diagrams</option>
-              <option value="cicd_pipeline">CI/CD Pipeline</option>
-              <option value="deployment">Deployment</option>
-              <option value="class_diagram">Class Diagrams</option>
-            </select>
+              onChange={(val) => updatePreferences({ defaultDiagramType: val as DiagramType })}
+              options={[
+                { value: 'system_architecture', label: 'System Architecture' },
+                { value: 'data_flow', label: 'Data Flow' },
+                { value: 'sequence', label: 'Sequence Diagrams' },
+                { value: 'cicd_pipeline', label: 'CI/CD Pipeline' },
+                { value: 'deployment', label: 'Deployment' },
+                { value: 'class_diagram', label: 'Class Diagrams' },
+              ]}
+              className="w-48 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
           </div>
 
           <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
@@ -1120,21 +1124,25 @@ export function SettingsPage() {
                 Automatically delete your chats after this many days.
               </p>
             </div>
-            <select
+            <ThemedSelect
               id="chat-retention"
-              value={preferences.chatRetentionDays}
-              onChange={(e) => updatePreferences({ chatRetentionDays: Number(e.target.value) })}
-              className="rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 text-xs text-[#E6E9EF]"
-            >
-              <option value={0}>Keep indefinitely</option>
-              <option value={7}>7 days</option>
-              <option value={30}>30 days</option>
-              <option value={90}>90 days</option>
-              <option value={180}>180 days</option>
-              <option value={365}>365 days</option>
-              <option value={730}>2 years</option>
-              <option value={3650}>10 years</option>
-            </select>
+              ariaLabel="Chat History Retention"
+              value={String(preferences.chatRetentionDays)}
+              onChange={(val) => updatePreferences({ chatRetentionDays: Number(val) })}
+              options={[
+                { value: '0', label: 'Keep indefinitely' },
+                { value: '7', label: '7 days' },
+                { value: '30', label: '30 days' },
+                { value: '90', label: '90 days' },
+                { value: '180', label: '180 days' },
+                { value: '365', label: '365 days' },
+                { value: '730', label: '2 years' },
+                { value: '3650', label: '10 years' },
+              ]}
+              className="w-44 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
           </div>
           {preferencesError && (
             <p role="alert" className="border-t border-[#232832] pt-3 text-[11px] text-rose-300">

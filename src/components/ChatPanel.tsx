@@ -20,6 +20,7 @@ import {
   FileJson,
   FileText,
 } from 'lucide-react';
+import { ThemedSelect } from './ThemedSelect';
 import type {
   ChatCitation,
   ChatContext,
@@ -577,20 +578,16 @@ export function ChatPanel({
       </div>
 
       <div className="flex items-center gap-1 border-b border-[#232832] px-2 py-1.5">
-        <select
-          aria-label="Select chat"
+        <ThemedSelect
+          ariaLabel="Select chat"
           value={activeChatId ?? ''}
           disabled={loadingChats || chats.length === 0}
-          onChange={(event) => onSelectChat(event.target.value)}
-          className="min-w-0 flex-1 rounded border border-[#232832] bg-[#0B0D10] px-2 py-1 text-[11px] text-[#D1D5DB] disabled:opacity-60"
-        >
-          <option value="" disabled>
-            {loadingChats ? 'Loading chats...' : chats.length ? 'Select chat' : 'No saved chats'}
-          </option>
-          {chats.map((chat) => (
-            <option key={chat.id} value={chat.id}>{chat.title}</option>
-          ))}
-        </select>
+          onChange={onSelectChat}
+          placeholder={loadingChats ? 'Loading chats...' : chats.length ? 'Select chat' : 'No saved chats'}
+          options={chats.map((chat) => ({ value: chat.id, label: chat.title }))}
+          className="min-w-0 flex-1"
+          buttonClassName="px-2 py-1 text-[11px]"
+        />
         <button
           type="button"
           onClick={onCreateChat}

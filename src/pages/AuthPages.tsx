@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { TopNav } from '../components/TopNav';
+import { ThemedSelect } from '../components/ThemedSelect';
 import { useApp } from '../context/AppContext';
 import { apiFetch, safeJson } from '../utils/api';
 import type { UserProfile } from '../types/codebase';
@@ -331,17 +332,20 @@ export function SignupPage() {
               <label htmlFor="signup-role" className="block text-xs font-medium text-[#D1D5DB]">
                 Role
               </label>
-              <select
+              <ThemedSelect
                 id="signup-role"
+                ariaLabel="Role"
                 value={role}
-                onChange={(e) => setRole(e.target.value)}
-                className="w-full rounded-md border border-[#232832] bg-[#0B0D10] px-3 py-2 text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
-              >
-                <option value="Student">Student</option>
-                <option value="Software Engineer">Software Engineer</option>
-                <option value="Educator">Educator</option>
-                <option value="Open Source Contributor">Open Source Contributor</option>
-              </select>
+                onChange={setRole}
+                options={[
+                  { value: 'Student', label: 'Student' },
+                  { value: 'Software Engineer', label: 'Software Engineer' },
+                  { value: 'Educator', label: 'Educator' },
+                  { value: 'Open Source Contributor', label: 'Open Source Contributor' },
+                ]}
+                className="w-full"
+                buttonClassName="px-3 py-2 text-xs"
+              />
             </div>
 
             <div className="space-y-1.5">
