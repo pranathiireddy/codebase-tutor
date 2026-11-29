@@ -32,6 +32,7 @@ import {
   createOAuthUser,
   consumeOAuthState,
   deleteChat,
+  deleteUserAccount,
   findOAuthAccount,
   getOAuthAccountForUser,
   getAllChatMessages,
@@ -818,6 +819,23 @@ app.post('/api/auth/logout', optionalAuth, (req: Request, res: Response) => {
   if (auth) {
     revokeSession(auth.session.idHash, auth.user.id, Date.now());
     audit(req, 'logout', auth.user.id);
+  }
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.delete('/api/auth/account', requireAuth, (req: Request, res: Response) => {
+  const auth = getAuthContext(res)!;
+  if (req.body?.confirm !== 'DELETE') {
+    res.status(400).json({ error: 'Type DELETE to confirm account deletion.' });
+    return;
+  }
+  clearRepositoryCache(auth.user.id);
+  audit(req, 'account_deleted', auth.user.id);
+  const deleted = deleteUserAccount(auth.user.id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
   }
   clearSessionCookie(res);
   res.json({ ok: true });

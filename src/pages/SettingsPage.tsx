@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   AlertCircle,
@@ -8,6 +8,7 @@ import {
   KeyRound,
   GitBranch,
   Loader2,
+  LogOut,
   Monitor,
   ShieldCheck,
   Trash2,
@@ -75,12 +76,16 @@ const PRESET_MODELS = [
 
 export function SettingsPage() {
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const {
     preferences,
     updatePreferences,
     preferencesError,
+    codeTheme,
+    setCodeTheme,
     user,
     setSession,
+    logout,
     credentialStatus,
     setCredentialStatus,
   } = useApp();
@@ -115,6 +120,11 @@ export function SettingsPage() {
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [sessionBusyId, setSessionBusyId] = useState<string | null>(null);
   const [revokingAllSessions, setRevokingAllSessions] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
 
   const loadSavedKeys = async () => {
     const res = await apiFetch('/api/settings/keys');
@@ -570,6 +580,38 @@ export function SettingsPage() {
     }
   };
 
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    await logout();
+    navigate('/', { replace: true });
+  };
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (deleteConfirmText.trim() !== 'DELETE') {
+      setDeleteAccountError('Type DELETE to confirm account deletion.');
+      return;
+    }
+    setDeletingAccount(true);
+    setDeleteAccountError(null);
+    try {
+      const res = await apiFetch('/api/auth/account', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      const data = await safeJson<{ error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to delete account.');
+      }
+      setSession(null);
+      navigate('/', { replace: true });
+    } catch (error) {
+      setDeleteAccountError(error instanceof Error ? error.message : 'Unable to delete account.');
+      setDeletingAccount(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#0B0D10] text-[#E6E9EF]">
       <TopNav />
@@ -582,9 +624,20 @@ export function SettingsPage() {
         </header>
 
         {user && (
-          <section className="rounded-lg border border-[#232832] bg-[#111419] p-4 text-xs space-y-1">
-            <div className="font-semibold text-[#F3F4F6]">{user.name}</div>
-            <div className="text-[#9CA3AF]">{user.email} · {user.role}</div>
+          <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#232832] bg-[#111419] p-4 text-xs">
+            <div className="space-y-1">
+              <div className="font-semibold text-[#F3F4F6]">{user.name}</div>
+              <div className="text-[#9CA3AF]">{user.email} · {user.role}</div>
+            </div>
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              className="inline-flex items-center gap-1.5 rounded border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5 text-sky-400" />
+              <span>{signingOut ? 'Signing out...' : 'Sign out'}</span>
+            </button>
           </section>
         )}
 
@@ -1054,6 +1107,25 @@ export function SettingsPage() {
         <section className="space-y-5 rounded-xl border border-[#232832] bg-[#111419] p-6">
           <div className="flex items-center justify-between gap-4">
             <div>
+              <div className="text-xs font-semibold text-[#F3F4F6]">Code Viewer Theme</div>
+              <p className="text-[11px] text-[#9CA3AF]">Switch the source code editor box between light and dark.</p>
+            </div>
+            <ThemedSelect
+              ariaLabel="Code Viewer Theme"
+              value={codeTheme}
+              onChange={(val) => setCodeTheme(val === 'dark' ? 'dark' : 'light')}
+              options={[
+                { value: 'light', label: 'Light (Icy)' },
+                { value: 'dark', label: 'Dark' },
+              ]}
+              className="w-36 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
+            <div>
               <label htmlFor="font-size" className="text-xs font-semibold text-[#F3F4F6]">
                 Code Viewer Font Size
               </label>
@@ -1230,6 +1302,74 @@ export function SettingsPage() {
                 </div>
               ))}
             </div>
+          )}
+        </section>
+
+        {/* Account Actions */}
+        <section className="space-y-4 rounded-xl border border-rose-500/30 bg-[#111419] p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F3F4F6]">Delete Account</h2>
+              <p className="mt-1 text-[11px] text-[#9CA3AF]">
+                Permanently remove your account, saved API keys, chats, and workspace progress.
+              </p>
+            </div>
+            {!showDeleteAccountConfirm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDeleteAccountConfirm(true);
+                  setDeleteConfirmText('');
+                  setDeleteAccountError(null);
+                }}
+                className="inline-flex items-center gap-1.5 rounded border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete account</span>
+              </button>
+            )}
+          </div>
+
+          {showDeleteAccountConfirm && (
+            <form onSubmit={handleDeleteAccount} className="space-y-3 border-t border-[#232832] pt-4">
+              <p className="text-xs text-rose-300">
+                This action cannot be undone. Type <span className="font-mono font-semibold">DELETE</span> to permanently delete your account.
+              </p>
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="Type DELETE to confirm"
+                aria-label="Type DELETE to confirm account deletion"
+                className="w-full rounded-md border border-rose-500/40 bg-[#0B0D10] px-3 py-2 font-mono text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:border-rose-500 focus:outline-none"
+              />
+              {deleteAccountError && (
+                <p role="alert" className="text-xs text-rose-400">
+                  {deleteAccountError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => {
+                    setShowDeleteAccountConfirm(false);
+                    setDeleteConfirmText('');
+                    setDeleteAccountError(null);
+                  }}
+                  className="rounded border border-[#232832] px-3 py-1.5 text-xs font-medium text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingAccount || deleteConfirmText.trim() !== 'DELETE'}
+                  className="rounded border border-rose-500/40 bg-rose-500/15 px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                >
+                  {deletingAccount ? 'Deleting...' : 'Permanently delete account'}
+                </button>
+              </div>
+            </form>
           )}
         </section>
       </main>

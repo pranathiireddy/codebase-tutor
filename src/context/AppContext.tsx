@@ -24,11 +24,14 @@ interface AppContextValue {
   preferences: WorkspacePreferences;
   updatePreferences: (partial: Partial<WorkspacePreferences>) => void;
   preferencesError: string | null;
+  codeTheme: 'light' | 'dark';
+  setCodeTheme: (theme: 'light' | 'dark') => void;
   credentialStatus: CredentialStatus;
   setCredentialStatus: (status: CredentialStatus) => void;
 }
 
 const SESSION_CREDS_KEY = 'codebase_tutor_session_creds_v1';
+const CODE_THEME_KEY = 'plupus_code_viewer_theme';
 
 const DEFAULT_PREFERENCES: WorkspacePreferences = {
   editorFontSize: 13,
@@ -45,6 +48,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [preferences, setPreferences] = useState<WorkspacePreferences>(DEFAULT_PREFERENCES);
   const [preferencesOwner, setPreferencesOwner] = useState<string | null>(null);
   const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const [codeTheme, setCodeThemeState] = useState<'light' | 'dark'>(() => {
+    try {
+      return window.localStorage.getItem(CODE_THEME_KEY) === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [credentialStatus, setCredentialStatus] = useState<CredentialStatus>({
     geminiVerified: null,
     githubVerified: null,
@@ -158,6 +168,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setPreferences((prev) => ({ ...prev, ...partial }));
   }, []);
 
+  const setCodeTheme = useCallback((theme: 'light' | 'dark') => {
+    setCodeThemeState(theme);
+    try {
+      window.localStorage.setItem(CODE_THEME_KEY, theme);
+    } catch {
+      // Storage may be unavailable in restricted browser contexts.
+    }
+  }, []);
+
   return (
     <AppContext.Provider
       value={{
@@ -168,6 +187,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         preferences,
         updatePreferences,
         preferencesError,
+        codeTheme,
+        setCodeTheme,
         credentialStatus,
         setCredentialStatus,
       }}

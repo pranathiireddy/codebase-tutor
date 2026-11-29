@@ -5,7 +5,7 @@ import { useApp } from '../context/AppContext';
 
 export function TopNav() {
   const location = useLocation();
-  const { user, logout } = useApp();
+  const { user } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isActive = (path: string) => location.pathname === path;
@@ -73,13 +73,6 @@ export function TopNav() {
               >
                 Settings
               </Link>
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="whitespace-nowrap shrink-0 cursor-pointer text-[#9CA3AF] transition-colors hover:text-[#F3F4F6]"
-              >
-                Sign out ({user.name.split(' ')[0]})
-              </button>
             </>
           ) : (
             <>
@@ -162,16 +155,6 @@ export function TopNav() {
           >
             Settings
           </Link>
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              void logout();
-            }}
-            className="rounded-md px-2.5 py-2 text-left text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#F3F4F6] cursor-pointer"
-          >
-            Sign out ({user.name.split(' ')[0]})
-          </button>
         </nav>
       )}
     </header>

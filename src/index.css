@@ -67,6 +67,15 @@
   margin-left: 3px;
 }
 
+.ct-code-dark .ct-highlight-line {
+  background-color: rgba(56, 189, 248, 0.2) !important;
+  box-shadow: inset 3px 0 0 #38bdf8;
+}
+
+.ct-code-dark .ct-highlight-glyph {
+  background-color: #38bdf8;
+}
+
 /* React Flow canvas integration */
 .react-flow__controls {
   background: linear-gradient(145deg, #edf7fb, #dcecf4) !important;
@@ -135,6 +144,7 @@ textarea[class~="bg-[#0B0D10]"] {
 
 [class~="bg-[#111419]"],
 [class~="bg-[#0F1217]"],
+[class~="bg-[#0E1116]"],
 [class~="bg-[#0D1015]"] {
   background: linear-gradient(145deg, rgba(233, 244, 249, 0.98), rgba(218, 236, 245, 0.98)) !important;
 }

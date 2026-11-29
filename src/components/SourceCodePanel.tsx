@@ -9,6 +9,8 @@ import {
   MessageSquarePlus,
   ExternalLink,
   Search,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import type {
   CodeAttachment,
@@ -55,7 +57,7 @@ export function SourceCodePanel({
   onAttachCodeToChat,
   onAskAboutCode,
 }: SourceCodePanelProps) {
-  const { preferences } = useApp();
+  const { preferences, codeTheme, setCodeTheme } = useApp();
   const editorRef = useRef<MonacoType.editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof MonacoType | null>(null);
   const decorationsRef = useRef<string[]>([]);
@@ -113,6 +115,23 @@ export function SourceCodePanel({
         'editorGutter.background': '#eff7fb',
         'editorIndentGuide.background': '#dcebf2',
         'editorIndentGuide.activeBackground': '#b4d3e3',
+      },
+    });
+    monaco.editor.defineTheme('plupus-dark', {
+      base: 'vs-dark',
+      inherit: true,
+      rules: [],
+      colors: {
+        'editor.background': '#0D1117',
+        'editor.foreground': '#E6E9EF',
+        'editorLineNumber.foreground': '#6E7F91',
+        'editorLineNumber.activeForeground': '#E6E9EF',
+        'editor.lineHighlightBackground': '#17202C',
+        'editor.selectionBackground': '#1D3B53',
+        'editor.inactiveSelectionBackground': '#162A3B',
+        'editorGutter.background': '#0B0F14',
+        'editorIndentGuide.background': '#1D2733',
+        'editorIndentGuide.activeBackground': '#314459',
       },
     });
   };
@@ -282,6 +301,18 @@ export function SourceCodePanel({
 
           <button
             type="button"
+            onClick={() => setCodeTheme(codeTheme === 'dark' ? 'light' : 'dark')}
+            aria-label={codeTheme === 'dark' ? 'Switch code box to light mode' : 'Switch code box to dark mode'}
+            aria-pressed={codeTheme === 'dark'}
+            title={codeTheme === 'dark' ? 'Code box: Dark mode (click for Light)' : 'Code box: Light mode (click for Dark)'}
+            className="flex items-center gap-1 rounded border border-[#232832] px-2 py-1 text-[11px] text-[#9CA3AF] hover:border-sky-500/50 hover:text-[#E6E9EF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {codeTheme === 'dark' ? <Moon className="h-3 w-3 text-sky-400" /> : <Sun className="h-3 w-3 text-sky-400" />}
+            <span>{codeTheme === 'dark' ? 'Dark' : 'Light'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleCopy()}
             className="flex items-center gap-1 rounded border border-[#232832] px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -303,7 +334,7 @@ export function SourceCodePanel({
 
       {/* Interactive Code Blocks / Symbol Outline Strip */}
       {symbols.length > 0 && (
-        <div className="border-b border-[#232832] bg-[#0E1116] px-4 py-2">
+        <div className="border-b border-[#232832] bg-[#111419] px-4 py-2">
           <div className="flex items-center justify-between gap-3 mb-1.5">
             <div className="flex items-center gap-2 text-[11px] font-medium text-[#9CA3AF]">
               <Braces className="h-3.5 w-3.5 text-sky-400" />
@@ -387,13 +418,17 @@ export function SourceCodePanel({
       )}
 
       {/* Read-only Monaco Editor */}
-      <div className="flex-1 min-h-0 overflow-hidden">
+      <div
+        className={`flex-1 min-h-0 overflow-hidden ${
+          codeTheme === 'dark' ? 'ct-code-dark bg-[#0D1117]' : 'bg-[#f7fbfd]'
+        }`}
+      >
         <Editor
           height="100%"
           path={file.path}
           language={toMonacoLanguage(file.language, file.path)}
           value={content}
-          theme="plupus-light"
+          theme={codeTheme === 'dark' ? 'plupus-dark' : 'plupus-light'}
           beforeMount={handleBeforeMount}
           onMount={handleMount}
           options={{

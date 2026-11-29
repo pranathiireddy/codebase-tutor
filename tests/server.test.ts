@@ -1284,4 +1284,45 @@ describe('reliability and parser safety fixes', () => {
     const afterClear = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
     expect(afterClear.status).toBe(404);
   });
+
+  it('requires DELETE confirmation and removes the authenticated account on DELETE /api/auth/account', async () => {
+    const user = await insertTestUser('self-delete@example.com');
+    const unauthAgent = request.agent(app);
+    const unauthToken = await csrfToken(unauthAgent);
+    const unauthRes = await unauthAgent
+      .delete('/api/auth/account')
+      .set('Origin', origin)
+      .set('X-CSRF-Token', unauthToken)
+      .send({ confirm: 'DELETE' });
+    expect(unauthRes.status).toBe(401);
+
+    const agent = request.agent(app);
+    const loginRes = await postWithCsrf(agent, '/api/auth/login', {
+      email: user.email,
+      password: user.password,
+    });
+    expect(loginRes.status).toBe(200);
+
+    const badConfirmCsrf = await csrfToken(agent);
+    const badConfirmRes = await agent
+      .delete('/api/auth/account')
+      .set('Origin', origin)
+      .set('X-CSRF-Token', badConfirmCsrf)
+      .send({ confirm: 'nope' });
+    expect(badConfirmRes.status).toBe(400);
+    expect(database.findUserById(user.id)).toBeDefined();
+
+    const deleteCsrf = await csrfToken(agent);
+    const deleteRes = await agent
+      .delete('/api/auth/account')
+      .set('Origin', origin)
+      .set('X-CSRF-Token', deleteCsrf)
+      .send({ confirm: 'DELETE' });
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.body).toEqual({ ok: true });
+    expect(database.findUserById(user.id)).toBeUndefined();
+
+    const meAfter = await agent.get('/api/auth/me');
+    expect(meAfter.status).toBe(401);
+  });
 });
