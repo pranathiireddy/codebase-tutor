@@ -1,0 +1,21 @@
+services:
+  plupus:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      DATABASE_PATH: /app/.codebase-tutor-cache/codebase-tutor.sqlite
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+    volumes:
+      - plupus_data:/app/.codebase-tutor-cache
+    restart: unless-stopped
+
+volumes:
+  plupus_data:

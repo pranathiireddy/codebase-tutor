@@ -52,6 +52,10 @@ const configSchema = z.object({
     (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined),
     z.string().optional()
   ),
+  COOKIE_SECURE: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined),
+    z.enum(['true', 'false']).optional()
+  ),
   GITHUB_APP_ID: optionalTrimmedString,
   GITHUB_APP_SLUG: optionalTrimmedString,
   GITHUB_APP_PRIVATE_KEY: z.preprocess(
@@ -94,6 +98,10 @@ if (env.ALLOW_SERVER_KEY && !env.GEMINI_API_KEY) {
   throw new Error('Invalid environment configuration: GEMINI_API_KEY is required when ALLOW_SERVER_KEY=true.');
 }
 
+function isLocalLoopbackHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1';
+}
+
 function validateConfiguredUri(name: string, value: string | undefined): void {
   if (!value) return;
   let parsedUri: URL;
@@ -102,8 +110,8 @@ function validateConfiguredUri(name: string, value: string | undefined): void {
   } catch {
     throw new Error(`Invalid environment configuration: ${name} must be an absolute URL.`);
   }
-  if (parsedUri.protocol !== 'https:' && !(env.NODE_ENV !== 'production' && parsedUri.hostname === 'localhost')) {
-    throw new Error(`Invalid environment configuration: ${name} must use HTTPS outside localhost development.`);
+  if (parsedUri.protocol !== 'https:' && !isLocalLoopbackHostname(parsedUri.hostname)) {
+    throw new Error(`Invalid environment configuration: ${name} must use HTTPS outside localhost.`);
   }
 }
 
@@ -158,6 +166,14 @@ function parseTrustProxy(raw?: string): boolean | number | string {
 }
 
 const trustProxy = parseTrustProxy(env.TRUST_PROXY);
+const allOriginsLocalHttp = allowedOrigins.every((origin) => {
+  const parsedOrigin = new URL(origin);
+  return parsedOrigin.protocol === 'http:' && isLocalLoopbackHostname(parsedOrigin.hostname);
+});
+const cookieSecure =
+  env.COOKIE_SECURE !== undefined
+    ? env.COOKIE_SECURE === 'true'
+    : env.NODE_ENV === 'production' && !allOriginsLocalHttp;
 const githubOAuthConfigured = Boolean(
   env.GITHUB_OAUTH_CLIENT_ID &&
     env.GITHUB_OAUTH_CLIENT_SECRET &&
@@ -182,6 +198,7 @@ export const config = Object.freeze({
   nodeEnv: env.NODE_ENV,
   port: env.PORT,
   trustProxy,
+  cookieSecure,
   jsonBodyLimitBytes: env.JSON_BODY_LIMIT_BYTES,
   chatHistoryMaxMessages: env.CHAT_HISTORY_MAX_MESSAGES,
   chatHistoryMaxChars: env.CHAT_HISTORY_MAX_CHARS,

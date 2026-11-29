@@ -579,7 +579,11 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           if (!cancelled) {
             setFileData(json);
           }
+        } else if (!cancelled) {
+          setFileData(null);
         }
+      } catch {
+        if (!cancelled) setFileData(null);
       } finally {
         if (!cancelled) setFileLoading(false);
       }
@@ -1114,6 +1118,18 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           githubVerified: null,
         });
         if (retryQuestion) {
+          setMessages((current) => {
+            if (current.length === 0) return current;
+            const last = current[current.length - 1];
+            if (last?.error) {
+              const prev = current[current.length - 2];
+              if (prev?.id.startsWith('u_') && prev.content === retryQuestion) {
+                return current.slice(0, -2);
+              }
+              return current.slice(0, -1);
+            }
+            return current;
+          });
           void sendQuestion(retryQuestion);
         }
         return null;
