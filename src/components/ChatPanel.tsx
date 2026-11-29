@@ -491,7 +491,7 @@ export function ChatPanel({
       onDrop={handleDrop}
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#232832] px-3.5 py-2.5">
+      <div className="flex items-center justify-between border-b border-[#232832] px-3.5 py-2.5 select-none">
         <div className="min-w-0">
           <h2 className="text-xs font-semibold text-[#E6E9EF]">Tutor Chat</h2>
           <p className="truncate text-[11px] text-[#6B7280]">

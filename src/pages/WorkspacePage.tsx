@@ -161,8 +161,22 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingDivider = useRef<'left' | 'mid' | null>(null);
 
+  const startDraggingDivider = (divider: 'left' | 'mid', e: React.MouseEvent) => {
+    e.preventDefault();
+    draggingDivider.current = divider;
+    document.body.classList.add('ct-dragging-panels');
+  };
+
   useEffect(() => {
     let rafId = 0;
+    const clearDragState = () => {
+      draggingDivider.current = null;
+      document.body.classList.remove('ct-dragging-panels');
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
     const onMouseMove = (e: MouseEvent) => {
       if (!draggingDivider.current || !containerRef.current) return;
       const clientX = e.clientX;
@@ -182,19 +196,14 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
         }
       });
     };
-    const onMouseUp = () => {
-      draggingDivider.current = null;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
     window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('mouseup', clearDragState);
+    window.addEventListener('blur', clearDragState);
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      clearDragState();
       window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mouseup', clearDragState);
+      window.removeEventListener('blur', clearDragState);
     };
   }, [chatCollapsed, leftWidth]);
 
@@ -1398,7 +1407,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
         </div>
       ) : (
         <div className="flex flex-1 min-h-0 gap-2 overflow-hidden p-2 select-text">
-          <nav aria-label="Workspace navigation" className="flex h-full w-11 shrink-0 flex-col items-center gap-1 rounded-2xl border border-[#232832] bg-[#111419] py-2">
+          <nav aria-label="Workspace navigation" className="flex h-full w-11 shrink-0 flex-col items-center gap-1 rounded-2xl border border-[#232832] bg-[#111419] py-2 select-none">
             <Link
               to="/"
               title="Home"
@@ -1500,10 +1509,8 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             <div
               role="separator"
               aria-orientation="vertical"
-              onMouseDown={() => {
-                draggingDivider.current = 'left';
-              }}
-              className="w-2 shrink-0 cursor-col-resize rounded-full bg-transparent hover:bg-sky-500/40 transition-colors"
+              onMouseDown={(e) => startDraggingDivider('left', e)}
+              className="w-2 shrink-0 cursor-col-resize select-none rounded-full bg-transparent hover:bg-sky-500/40 transition-colors"
             />
           )}
 
@@ -1536,10 +1543,8 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             <div
               role="separator"
               aria-orientation="vertical"
-              onMouseDown={() => {
-                draggingDivider.current = 'mid';
-              }}
-              className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
+              onMouseDown={(e) => startDraggingDivider('mid', e)}
+              className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize select-none bg-transparent hover:bg-sky-500/40 transition-colors"
             />
           )}
 

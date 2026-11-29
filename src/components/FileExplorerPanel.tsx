@@ -213,7 +213,7 @@ export function FileExplorerPanel({
   return (
     <div className="flex h-full flex-col bg-[#111419]">
       {/* Header */}
-      <div className="border-b border-[#232832] px-3 py-2.5">
+      <div className="border-b border-[#232832] px-3 py-2.5 select-none">
         <div className="flex items-center justify-between mb-2">
           <h2 className="text-xs font-semibold text-[#E6E9EF]">File Explorer</h2>
           <div className="flex items-center gap-2">
