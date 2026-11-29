@@ -1445,7 +1445,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             </Link>
           </nav>
 
-          <div ref={containerRef} className="flex min-w-0 flex-1 gap-1 overflow-hidden">
+          <div ref={containerRef} className="flex min-w-0 flex-1 overflow-hidden">
 
           {/* Panel A: Chat */}
           {!chatCollapsed && (
@@ -1503,13 +1503,13 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
               onMouseDown={() => {
                 draggingDivider.current = 'left';
               }}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
+              className="w-2 shrink-0 cursor-col-resize rounded-full bg-transparent hover:bg-sky-500/40 transition-colors"
             />
           )}
 
           {/* Panel B: File Explorer */}
           {!filesCollapsed && (
-            <div style={{ width: `${midWidth}%` }} className="flex h-full min-w-[200px] shrink-0 flex-col overflow-hidden rounded-2xl border border-[#232832]">
+            <div style={{ width: `${midWidth}%` }} className="flex h-full min-w-[200px] shrink-0 flex-col overflow-hidden rounded-l-2xl border-y border-l border-r border-[#232832]">
               {progressError && (
                 <p role="alert" className="border-b border-rose-900/50 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-300">
                   {progressError}
@@ -1539,12 +1539,12 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
               onMouseDown={() => {
                 draggingDivider.current = 'mid';
               }}
-              className="w-1 shrink-0 cursor-col-resize rounded-full bg-transparent hover:bg-sky-500/40 transition-colors"
+              className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
             />
           )}
 
           {/* Panel C: Code & Visual Exploration */}
-          <div className="flex-1 h-full min-w-[360px] overflow-hidden rounded-2xl border border-[#232832]">
+          <div className={`flex-1 h-full min-w-[360px] overflow-hidden border-[#232832] ${filesCollapsed ? 'rounded-2xl border' : 'rounded-r-2xl border-y border-r'}`}>
             {explorationMode === 'diagrams' ? (
               <DiagramExplorerPanel
                 repositoryId={repository.id}
