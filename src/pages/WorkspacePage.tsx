@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Code2,
@@ -16,10 +16,11 @@ import {
 } from 'lucide-react';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileExplorerPanel } from '../components/FileExplorerPanel';
-import { SourceCodePanel } from '../components/SourceCodePanel';
-import { DiagramExplorerPanel } from '../components/DiagramExplorerPanel';
-import { OverviewWalkthroughPanel } from '../components/OverviewWalkthroughPanel';
 import { ThemedSelect } from '../components/ThemedSelect';
+
+const SourceCodePanel = lazy(() => import('../components/SourceCodePanel').then((m) => ({ default: m.SourceCodePanel })));
+const DiagramExplorerPanel = lazy(() => import('../components/DiagramExplorerPanel').then((m) => ({ default: m.DiagramExplorerPanel })));
+const OverviewWalkthroughPanel = lazy(() => import('../components/OverviewWalkthroughPanel').then((m) => ({ default: m.OverviewWalkthroughPanel })));
 import { useApp } from '../context/AppContext';
 import { apiFetch, safeJson } from '../utils/api';
 import type {
@@ -247,6 +248,43 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
     setProgressError(null);
     setWorkspaceHistoryLoaded(false);
 
+    let eventSource: EventSource | null = null;
+
+    async function loadReadyAssets(repoRecord: RepositoryRecord) {
+      const [filesRes, graphRes] = await Promise.all([
+        apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/files`),
+        apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/graph`),
+      ]);
+      if (filesRes.ok && !cancelled) {
+        const filesJson = await safeJson<{
+          tree: FileTreeNode[];
+          files: AnalyzedFileMeta[];
+        }>(filesRes);
+        setTree(filesJson.tree);
+        setFilesMeta(filesJson.files);
+
+        // Auto-select primary entry point or README
+        const defaultFile =
+          repoRecord.overview?.entryPoints[0]?.file_path ||
+          filesJson.files.find((f) => f.path.toLowerCase() === 'readme.md')?.path ||
+          filesJson.files[0]?.path;
+        if (defaultFile) {
+          setSelectedFilePath(defaultFile);
+        }
+      }
+      if (graphRes.ok && !cancelled) {
+        try {
+          const gJson = await safeJson<{ graph?: KnowledgeGraph }>(graphRes);
+          if (gJson.graph?.nodes) {
+            setGraphNodes(gJson.graph.nodes);
+          }
+        } catch {
+          // ignore graph load error
+        }
+      }
+      void loadRepoList();
+    }
+
     async function loadAnalysis() {
       try {
         const res = await apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/analysis`);
@@ -256,42 +294,41 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           setRepository(json.repository);
 
           if (json.repository.stage === 'ready') {
-            const [filesRes, graphRes] = await Promise.all([
-              apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/files`),
-              apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/graph`),
-            ]);
-            if (filesRes.ok && !cancelled) {
-              const filesJson = await safeJson<{
-                tree: FileTreeNode[];
-                files: AnalyzedFileMeta[];
-              }>(filesRes);
-              setTree(filesJson.tree);
-              setFilesMeta(filesJson.files);
-
-              // Auto-select primary entry point or README
-              const defaultFile =
-                json.repository.overview?.entryPoints[0]?.file_path ||
-                filesJson.files.find((f) => f.path.toLowerCase() === 'readme.md')?.path ||
-                filesJson.files[0]?.path;
-              if (defaultFile) {
-                setSelectedFilePath(defaultFile);
-              }
-            }
-            if (graphRes.ok && !cancelled) {
-              try {
-                const gJson = await safeJson<{ graph?: KnowledgeGraph }>(graphRes);
-                if (gJson.graph?.nodes) {
-                  setGraphNodes(gJson.graph.nodes);
-                }
-              } catch {
-                // ignore graph load error
-              }
-            }
-            void loadRepoList();
+            await loadReadyAssets(json.repository);
             return;
           }
           if (json.repository.stage !== 'error') {
-            timer = setTimeout(() => void loadAnalysis(), 1000);
+            if (typeof EventSource !== 'undefined' && !eventSource) {
+              eventSource = new EventSource(
+                `/api/repositories/${encodeURIComponent(targetRepoId)}/events`,
+                { withCredentials: true }
+              );
+              eventSource.onmessage = (evt) => {
+                if (cancelled) return;
+                try {
+                  const data = JSON.parse(evt.data) as { repository?: RepositoryRecord };
+                  if (!data.repository) return;
+                  setRepository(data.repository);
+                  if (data.repository.stage === 'ready') {
+                    eventSource?.close();
+                    eventSource = null;
+                    void loadReadyAssets(data.repository);
+                  } else if (data.repository.stage === 'error') {
+                    eventSource?.close();
+                    eventSource = null;
+                  }
+                } catch {
+                  // ignore malformed SSE event
+                }
+              };
+              eventSource.onerror = () => {
+                eventSource?.close();
+                eventSource = null;
+                if (!cancelled) timer = setTimeout(() => void loadAnalysis(), 1500);
+              };
+            } else {
+              timer = setTimeout(() => void loadAnalysis(), 1200);
+            }
           }
         } else {
           timer = setTimeout(() => void loadAnalysis(), 1200);
@@ -306,6 +343,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
 
     return () => {
       cancelled = true;
+      eventSource?.close();
       if (timer) clearTimeout(timer);
     };
   }, [targetRepoId, loadRepoList, apiFetch]);
@@ -1029,9 +1067,9 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           userMessage?: ChatMessage;
           assistantMessage?: ChatMessage;
           error?: string;
-        };
+        } = {};
 
-        const res = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
+        const streamRes = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages/stream`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1040,10 +1078,65 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             context: ctxToUse,
           }),
         });
-        json = await safeJson<typeof json>(res);
 
-        if (!res.ok) {
-          throw new Error(json.error || 'Unable to generate explanation.');
+        const isSse = streamRes.headers.get('content-type')?.includes('text/event-stream') && streamRes.body;
+        if (isSse && streamRes.ok) {
+          const streamMsgId = `stream_${Date.now()}`;
+          if (activeChatIdRef.current === chatId) {
+            setMessages((current) => [
+              ...current,
+              {
+                id: streamMsgId,
+                role: 'assistant',
+                content: '',
+                timestamp: new Date().toISOString(),
+              },
+            ]);
+          }
+          const reader = streamRes.body!.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = '';
+          let streamedText = '';
+
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              sseBuffer += decoder.decode(value, { stream: true });
+              const frames = sseBuffer.split('\n\n');
+              sseBuffer = frames.pop() ?? '';
+              for (const frame of frames) {
+                let evtName = 'message';
+                const dataLines: string[] = [];
+                for (const line of frame.split('\n')) {
+                  if (line.startsWith('event:')) evtName = line.slice(6).trim();
+                  else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+                }
+                if (dataLines.length === 0) continue;
+                const payload = JSON.parse(dataLines.join('\n')) as typeof json & { text?: string };
+                if (evtName === 'delta' && payload.text) {
+                  streamedText += payload.text;
+                  if (activeChatIdRef.current === chatId) {
+                    const snapshot = streamedText;
+                    setMessages((current) =>
+                      current.map((m) => (m.id === streamMsgId ? { ...m, content: snapshot } : m))
+                    );
+                  }
+                } else if (evtName === 'done') {
+                  json = payload;
+                } else if (evtName === 'error') {
+                  throw new Error(payload.error || 'Unable to generate explanation.');
+                }
+              }
+            }
+          } finally {
+            setMessages((current) => current.filter((m) => m.id !== streamMsgId));
+          }
+        } else {
+          json = await safeJson<typeof json>(streamRes);
+          if (!streamRes.ok) {
+            throw new Error(json.error || 'Unable to generate explanation.');
+          }
         }
 
         if (!json.userMessage || !json.assistantMessage) {
@@ -1550,6 +1643,14 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
 
           {/* Panel C: Code & Visual Exploration */}
           <div className={`flex-1 h-full min-w-[360px] overflow-hidden border-[#232832] ${filesCollapsed ? 'rounded-2xl border' : 'rounded-r-2xl border-y border-r'}`}>
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center bg-[#0B0D10] text-xs text-[#9CA3AF]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
+                  Loading panel...
+                </div>
+              }
+            >
             {explorationMode === 'diagrams' ? (
               <DiagramExplorerPanel
                 repositoryId={repository.id}
@@ -1608,6 +1709,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 onCompleteStep={(stepIndex) => void markTourStepComplete(stepIndex)}
               />
             )}
+            </Suspense>
           </div>
           </div>
         </div>

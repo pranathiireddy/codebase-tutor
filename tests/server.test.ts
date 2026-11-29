@@ -171,7 +171,10 @@ describe('GET /api/health', () => {
     const response = await request(app).get('/api/health');
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ status: 'ok', service: 'codebase-tutor' });
+    expect(response.body).toMatchObject({ status: 'ok', service: 'codebase-tutor' });
+    expect(typeof response.body.reposInRam).toBe('number');
+    expect(typeof response.body.workerRuns).toBe('number');
+    expect(response.headers['x-request-id']).toBeTruthy();
   });
 
   it('rejects API requests from unconfigured browser origins', async () => {
@@ -1324,5 +1327,89 @@ describe('reliability and parser safety fixes', () => {
 
     const meAfter = await agent.get('/api/auth/me');
     expect(meAfter.status).toBe(401);
+  });
+
+  it('serves indexed /trace, module drill-down diagrams, and ready-state SSE events for an analyzed repository', async () => {
+    const user = await insertTestUser('trace-sse@example.com');
+    const agent = request.agent(app);
+    const loginRes = await postWithCsrf(agent, '/api/auth/login', { email: user.email, password: user.password });
+    expect(loginRes.status).toBe(200);
+
+    const tarEntries = [
+      {
+        name: 'repo-cafebabe/src/index.ts',
+        content: 'import { greetStudent } from "./services/greeter";\nexport function main() { return greetStudent("ok"); }\n',
+      },
+      {
+        name: 'repo-cafebabe/src/services/greeter.ts',
+        content: 'export function greetStudent(name: string) { return `hi ${name}`; }\n',
+      },
+    ];
+    const tarChunks: Buffer[] = [];
+    for (const entry of tarEntries) {
+      const header = Buffer.alloc(512, 0);
+      header.write(entry.name, 0, 'utf8');
+      header.write(entry.content.length.toString(8).padStart(11, '0'), 124, 'ascii');
+      header.write('0', 156, 'ascii');
+      const body = Buffer.alloc(512, 0);
+      body.write(entry.content, 0, 'utf8');
+      tarChunks.push(header, body);
+    }
+    tarChunks.push(Buffer.alloc(1024, 0));
+    const zlib = await import('node:zlib');
+    const gz = zlib.gzipSync(Buffer.concat(tarChunks));
+    nock('https://api.github.com')
+      .get('/repos/trace-owner/trace-repo/installation')
+      .reply(404)
+      .get('/repos/trace-owner/trace-repo')
+      .reply(200, { description: 'Trace demo', default_branch: 'main', stargazers_count: 1, private: false, size: 1 })
+      .get('/repos/trace-owner/trace-repo/commits/main')
+      .reply(200, { sha: 'cafebabe' });
+    nock('https://codeload.github.com')
+      .get('/trace-owner/trace-repo/tar.gz/cafebabe')
+      .reply(200, gz);
+
+    const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/trace-owner/trace-repo',
+    });
+    expect(analyzeRes.body.error).toBeUndefined();
+    expect(analyzeRes.status).toBe(200);
+    const repoId = analyzeRes.body.repository.id as string;
+
+    let ready = false;
+    for (let i = 0; i < 30; i += 1) {
+      const check = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
+      if (check.body.repository?.stage === 'ready') {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(ready).toBe(true);
+
+    const traceRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/trace`).query({ q: 'greetStudent' });
+    expect(traceRes.status).toBe(200);
+    expect(traceRes.body.match?.file_path).toBe('src/services/greeter.ts');
+
+    const archRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/diagrams/system_architecture`);
+    expect(archRes.status).toBe(200);
+    const moduleNode = (archRes.body.diagram?.nodes as Array<{ id: string }>).find((n) => n.id.startsWith('mod:'));
+    expect(moduleNode).toBeDefined();
+
+    const drillRes = await agent.get(
+      `/api/repositories/${encodeURIComponent(repoId)}/diagrams/system_architecture/modules/${encodeURIComponent(moduleNode!.id)}`
+    );
+    expect(drillRes.status).toBe(200);
+    expect(drillRes.body.diagram?.available).toBe(true);
+
+    const missingDrill = await agent.get(
+      `/api/repositories/${encodeURIComponent(repoId)}/diagrams/system_architecture/modules/mod:unknown`
+    );
+    expect(missingDrill.status).toBe(404);
+
+    const sseRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/events`);
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers['content-type']).toContain('text/event-stream');
+    expect(sseRes.text).toContain('"stage":"ready"');
   });
 });

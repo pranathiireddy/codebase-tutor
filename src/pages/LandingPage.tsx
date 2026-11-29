@@ -62,25 +62,66 @@ export function LandingPage() {
     return () => clearInterval(timer);
   }, [fetchRepositories, hasPendingRepos]);
 
-  // Poll active import progress until ready or error
+  // Stream active import progress via SSE (with polling fallback if SSE fails)
   useEffect(() => {
     if (!activeImport || activeImport.stage === 'ready' || activeImport.stage === 'error') return;
-    const timer = setInterval(async () => {
-      try {
-        const res = await apiFetch(`/api/repositories/${encodeURIComponent(activeImport.id)}/analysis`);
-        if (res.ok) {
-          const json = await safeJson<{ repository: RepositoryRecord }>(res);
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const startFallbackPoll = () => {
+      if (pollTimer || cancelled) return;
+      pollTimer = setInterval(async () => {
+        try {
+          const res = await apiFetch(`/api/repositories/${encodeURIComponent(activeImport.id)}/analysis`);
+          if (res.ok && !cancelled) {
+            const json = await safeJson<{ repository: RepositoryRecord }>(res);
+            setActiveImport(json.repository);
+            if (json.repository.stage === 'ready') {
+              navigate(`/workspace/${encodeURIComponent(json.repository.id)}`);
+            }
+          }
+        } catch {
+          // ignore transient poll error
+        }
+      }, 1500);
+    };
+
+    let source: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      source = new EventSource(`/api/repositories/${encodeURIComponent(activeImport.id)}/events`, {
+        withCredentials: true,
+      });
+      source.onmessage = (event) => {
+        if (cancelled) return;
+        try {
+          const json = JSON.parse(event.data) as { repository?: RepositoryRecord };
+          if (!json.repository) return;
           setActiveImport(json.repository);
           if (json.repository.stage === 'ready') {
+            source?.close();
             navigate(`/workspace/${encodeURIComponent(json.repository.id)}`);
+          } else if (json.repository.stage === 'error') {
+            source?.close();
           }
+        } catch {
+          // ignore malformed SSE packet
         }
-      } catch {
-        // ignore transient poll error
-      }
-    }, 900);
-    return () => clearInterval(timer);
-  }, [activeImport, navigate]);
+      };
+      source.onerror = () => {
+        source?.close();
+        source = null;
+        startFallbackPoll();
+      };
+    } else {
+      startFallbackPoll();
+    }
+
+    return () => {
+      cancelled = true;
+      source?.close();
+      if (pollTimer) clearInterval(pollTimer);
+    };
+  }, [activeImport?.id, activeImport?.stage, navigate]);
 
   const handleAnalyzeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

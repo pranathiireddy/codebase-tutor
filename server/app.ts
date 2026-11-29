@@ -6,19 +6,24 @@ import { z } from 'zod';
 import {
   clearRepositoryCache,
   getAnalyzedRepo,
+  getRepoStoreStats,
   getRepositoryRecord,
   listRepositories,
   PONYTAIL_REPO_URL,
   startRepositoryAnalysis,
+  subscribeRepositoryEvents,
 } from './repoStore.ts';
 import { verifyGitHubToken } from './github.ts';
 import {
   generateGroundedExplanation,
+  generateGroundedExplanationStream,
   generateSpeechAudio,
   isServerGeminiKeyRejected,
   verifyGeminiApiKey,
 } from './gemini.ts';
 import { config } from './config.ts';
+import { buildTraceIndex, type TraceMatch } from './analyzer.ts';
+import { buildModuleDrilldownDiagram } from './diagrams.ts';
 import {
   consumeGeminiDailyQuota,
   countOAuthAccountsForUser,
@@ -176,6 +181,25 @@ export function createApp(): express.Express {
   if (config.trustProxy !== false) {
     app.set('trust proxy', config.trustProxy);
   }
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestId = req.get('X-Request-Id')?.slice(0, 64) || crypto.randomUUID();
+    const startedAt = Date.now();
+    res.setHeader('X-Request-Id', requestId);
+    res.on('finish', () => {
+      if (process.env.NODE_ENV === 'test' || req.path === '/api/health') return;
+      if (!req.path.startsWith('/api')) return;
+      const entry = {
+        level: res.statusCode >= 500 ? 'error' : 'info',
+        requestId,
+        method: req.method,
+        path: redactSecrets(req.path),
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+      };
+      console.log(JSON.stringify(entry));
+    });
+    next();
+  });
   app.use((_req: Request, res: Response, next: NextFunction) => {
     const sendJson = res.json.bind(res);
     res.json = ((body: unknown) => sendJson(redactErrorFields(body))) as Response['json'];
@@ -629,7 +653,13 @@ export function createApp(): express.Express {
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'codebase-tutor' });
+  res.json({
+    status: 'ok',
+    service: 'codebase-tutor',
+    uptimeSec: Math.round(process.uptime()),
+    memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    ...getRepoStoreStats(),
+  });
 });
 
 // Auth routes
@@ -1172,6 +1202,53 @@ app.get('/api/repositories/:id/analysis', optionalAuth, (req: Request, res: Resp
   res.json({ repository: record });
 });
 
+app.get('/api/repositories/:id/events', optionalAuth, (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const user = getRequestUser(res);
+  const record = getRepositoryRecord(id, user?.id);
+  if (!record) {
+    res.status(404).json({ error: 'Repository not found. Please import it first.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const sendSnapshot = (snap: typeof record) => {
+    res.write(`data: ${JSON.stringify({ repository: snap })}\n\n`);
+  };
+  sendSnapshot(record);
+
+  if (record.stage === 'ready' || record.stage === 'error') {
+    res.end();
+    return;
+  }
+
+  let closed = false;
+  const unsubscribe = subscribeRepositoryEvents(id, (nextRecord) => {
+    if (closed) return;
+    sendSnapshot(nextRecord);
+    if (nextRecord.stage === 'ready' || nextRecord.stage === 'error') {
+      cleanup();
+      res.end();
+    }
+  });
+  const keepAlive = setInterval(() => {
+    if (!closed) res.write(': keepalive\n\n');
+  }, 15_000);
+  keepAlive.unref();
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(keepAlive);
+    unsubscribe();
+  };
+  req.on('close', cleanup);
+});
+
 app.get('/api/repositories/:id/files', optionalAuth, (req: Request, res: Response) => {
   const id = String(req.params.id);
   const user = getRequestUser(res);
@@ -1249,27 +1326,43 @@ app.get('/api/repositories/:id/trace', optionalAuth, (req: Request, res: Respons
   const baseIdent = clean.includes('.') ? clean.split('.').pop()!.trim() : clean;
   const needles = Array.from(new Set([clean, baseIdent].filter((n) => n.length >= 2)));
 
-  // 1. Check extracted symbols first
-  const matchingSymbols = data.analysis.symbols.filter((s) =>
-    needles.some((n) => s.name === n || s.name.toLowerCase() === n.toLowerCase())
-  );
-  if (matchingSymbols.length > 0) {
-    const picked =
-      matchingSymbols.find((s) => preferredFile && s.file_path === preferredFile) ||
-      matchingSymbols.find((s) => needles.includes(s.name)) ||
-      matchingSymbols[0];
+  // 1. O(1) lookup against the pre-built inverted symbol & identifier index
+  if (!data.analysis.traceIndex) {
+    data.analysis.traceIndex = buildTraceIndex(
+      data.analysis.filesMeta,
+      data.analysis.fileContents,
+      data.analysis.symbols
+    );
+  }
+  const traceIndex = data.analysis.traceIndex;
+  const indexedHits: TraceMatch[] = [];
+  for (const needle of needles) {
+    const key = needle.toLowerCase();
+    if (Object.hasOwn(traceIndex, key)) {
+      indexedHits.push(...traceIndex[key]);
+    }
+  }
+  if (indexedHits.length > 0) {
+    indexedHits.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      const aPref = preferredFile && a.file_path === preferredFile ? 0 : 1;
+      const bPref = preferredFile && b.file_path === preferredFile ? 0 : 1;
+      if (aPref !== bPref) return aPref - bPref;
+      return a.start_line - b.start_line;
+    });
+    const best = indexedHits[0];
     res.json({
       match: {
-        file_path: picked.file_path,
-        start_line: picked.start_line,
-        end_line: picked.end_line,
-        symbol_id: picked.id,
+        file_path: best.file_path,
+        start_line: best.start_line,
+        end_line: best.end_line,
+        ...(best.symbol_id ? { symbol_id: best.symbol_id } : {}),
       },
     });
     return;
   }
 
-  // 2. Search file contents (prioritize preferredFile; rank exact decl > case-insensitive decl > non-import ref > filename match > import ref)
+  // 2. Fallback scan only when query is not an indexed identifier (e.g. punctuation/path fragment)
   const orderedFiles = [...data.analysis.filesMeta]
     .filter((f) => f.role !== 'asset')
     .sort((a, b) => {
@@ -1395,6 +1488,23 @@ app.get('/api/repositories/:id/diagrams/:type', optionalAuth, (req: Request, res
     return;
   }
   res.json({ diagram });
+});
+
+app.get('/api/repositories/:id/diagrams/system_architecture/modules/:moduleId', optionalAuth, async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const moduleId = String(req.params.moduleId);
+  const user = getRequestUser(res);
+  const data = getAnalyzedRepo(id, user?.id);
+  if (!data) {
+    res.status(404).json({ error: 'Repository analysis is not ready yet.' });
+    return;
+  }
+  const drilldown = await buildModuleDrilldownDiagram(id, moduleId, data.analysis, data.graph);
+  if (!drilldown) {
+    res.status(404).json({ error: 'Module not found in repository graph.' });
+    return;
+  }
+  res.json({ diagram: drilldown });
 });
 
 app.get('/api/repositories/:id/diagrams/:type/nodes/:nodeId', optionalAuth, (req: Request, res: Response) => {
@@ -1658,30 +1768,30 @@ app.get('/api/chats/:chatId/export', requireAuth, (req: Request, res: Response) 
   });
 });
 
-app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: Response) => {
+async function prepareChatMessageTurn(req: Request, res: Response) {
   const user = getRequestUser(res)!;
   const chatId = String(req.params.chatId);
   const chat = getChat(user.id, chatId);
   if (!chat) {
     res.status(404).json({ error: 'Chat not found.' });
-    return;
+    return null;
   }
   const body = req.body as Record<string, unknown> | null;
   if (body && 'history' in body) {
     res.status(400).json({ error: 'Chat history is loaded by the server and must not be sent by the client.' });
-    return;
+    return null;
   }
   const question = typeof body?.question === 'string' ? body.question.trim() : '';
   const contextLabel = typeof body?.contextLabel === 'string' ? body.contextLabel.trim() : '';
   const parsedContext = chatContextSchema.safeParse(body?.context ?? {});
   if (!question || question.length > 20000 || contextLabel.length > 500 || !parsedContext.success) {
     res.status(400).json({ error: 'Enter a valid question and chat context.' });
-    return;
+    return null;
   }
   const data = getAnalyzedRepo(chat.repositoryId, user.id);
   if (!data) {
     res.status(404).json({ error: 'Repository is not analyzed yet. Wait for analysis to finish before asking questions.' });
-    return;
+    return null;
   }
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
@@ -1689,7 +1799,7 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
   const modelOverride = userGeminiKey?.model ?? undefined;
   if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
     res.status(429).json({ error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.' });
-    return;
+    return null;
   }
 
   const history = getChatPromptHistory(
@@ -1698,41 +1808,65 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
     config.chatHistoryMaxMessages,
     config.chatHistoryMaxChars
   );
-  const userMessageCreatedAt = Date.now();
+
+  return {
+    user,
+    chatId,
+    question,
+    contextLabel,
+    context: parsedContext.data as ChatContext,
+    data,
+    apiKeyOverride,
+    modelOverride,
+    history,
+    userMessageCreatedAt: Date.now(),
+  };
+}
+
+function finalizeChatExchange(
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareChatMessageTurn>>>,
+  result: Awaited<ReturnType<typeof generateGroundedExplanation>>
+) {
+  if (prepared.apiKeyOverride) {
+    markUserApiKeyUsed(prepared.user.id, 'gemini', Date.now());
+    if (result.modelUsed && result.modelUsed !== prepared.modelOverride) {
+      updateUserApiKeyModel(prepared.user.id, 'gemini', result.modelUsed);
+    }
+  }
+  return saveChatExchange(
+    prepared.user.id,
+    prepared.chatId,
+    {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: prepared.question,
+      contextLabel: prepared.contextLabel || undefined,
+      createdAt: prepared.userMessageCreatedAt,
+    },
+    {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: result.answer,
+      citations: result.citations,
+      confidence: result.confidenceSummary,
+      createdAt: Date.now(),
+    }
+  );
+}
+
+app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: Response) => {
+  const prepared = await prepareChatMessageTurn(req, res);
+  if (!prepared) return;
 
   try {
     const result = await generateGroundedExplanation(
-      data,
-      question,
-      parsedContext.data as ChatContext,
-      history,
-      { apiKeyOverride, modelOverride }
+      prepared.data,
+      prepared.question,
+      prepared.context,
+      prepared.history,
+      { apiKeyOverride: prepared.apiKeyOverride, modelOverride: prepared.modelOverride }
     );
-    if (apiKeyOverride) {
-      markUserApiKeyUsed(user.id, 'gemini', Date.now());
-      if (result.modelUsed && result.modelUsed !== modelOverride) {
-        updateUserApiKeyModel(user.id, 'gemini', result.modelUsed);
-      }
-    }
-    const saved = saveChatExchange(
-      user.id,
-      chatId,
-      {
-        id: crypto.randomUUID(),
-        role: 'user',
-        content: question,
-        contextLabel: contextLabel || undefined,
-        createdAt: userMessageCreatedAt,
-      },
-      {
-        id: crypto.randomUUID(),
-        role: 'assistant',
-        content: result.answer,
-        citations: result.citations,
-        confidence: result.confidenceSummary,
-        createdAt: Date.now(),
-      }
-    );
+    const saved = finalizeChatExchange(prepared, result);
     if (!saved) {
       res.status(409).json({ error: 'Chat was deleted before the answer could be saved.' });
       return;
@@ -1746,13 +1880,72 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
       assistantMessage: serializeChatMessage(saved.assistantMessage),
     });
   } catch (err) {
-    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    refundServerKeyRequest(prepared.user.id, Boolean(prepared.apiKeyOverride));
     const message = err instanceof Error ? err.message : 'Failed to generate explanation.';
     const status =
       message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
         ? 503
         : 500;
     res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/chats/:chatId/messages/stream', requireAuth, async (req: Request, res: Response) => {
+  const prepared = await prepareChatMessageTurn(req, res);
+  if (!prepared) return;
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  req.on('close', () => {
+    clientClosed = true;
+  });
+
+  try {
+    const result = await generateGroundedExplanationStream(
+      prepared.data,
+      prepared.question,
+      prepared.context,
+      prepared.history,
+      (chunk) => {
+        if (!clientClosed) {
+          res.write(`event: delta\ndata: ${JSON.stringify({ text: chunk })}\n\n`);
+        }
+      },
+      { apiKeyOverride: prepared.apiKeyOverride, modelOverride: prepared.modelOverride }
+    );
+    const saved = finalizeChatExchange(prepared, result);
+    if (!saved) {
+      if (!clientClosed) {
+        res.write(`event: error\ndata: ${JSON.stringify({ error: 'Chat was deleted before the answer could be saved.' })}\n\n`);
+      }
+      res.end();
+      return;
+    }
+    if (!clientClosed) {
+      res.write(
+        `event: done\ndata: ${JSON.stringify({
+          answer: result.answer,
+          citations: result.citations,
+          confidenceSummary: result.confidenceSummary,
+          modelUsed: result.modelUsed,
+          userMessage: serializeChatMessage(saved.userMessage),
+          assistantMessage: serializeChatMessage(saved.assistantMessage),
+        })}\n\n`
+      );
+    }
+    res.end();
+  } catch (err) {
+    refundServerKeyRequest(prepared.user.id, Boolean(prepared.apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Failed to generate explanation.';
+    if (!clientClosed) {
+      res.write(`event: error\ndata: ${JSON.stringify({ error: message })}\n\n`);
+    }
+    res.end();
   }
 });
 

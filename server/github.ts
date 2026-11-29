@@ -1,4 +1,5 @@
 import zlib from 'node:zlib';
+import { Readable } from 'node:stream';
 import { config } from './config.ts';
 
 export interface ParsedGitHubRepo {
@@ -399,6 +400,61 @@ function parseTarBuffer(tarBuf: Buffer): { files: IngestedFile[]; skippedBinaryC
   return { files, skippedBinaryCount, truncatedByLimit };
 }
 
+async function gunzipResponseStream(res: Response): Promise<Buffer> {
+  let compressedBytes = 0;
+  let decompressedBytes = 0;
+  const decompressedChunks: Buffer[] = [];
+  const gunzip = zlib.createGunzip();
+
+  const sourceStream = res.body
+    ? Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream<Uint8Array>)
+    : Readable.from([Buffer.from(await res.arrayBuffer())]);
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      sourceStream.destroy();
+      gunzip.destroy();
+      reject(err);
+    };
+
+    sourceStream.on('data', (chunk: Buffer | Uint8Array) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      compressedBytes += buf.length;
+      if (compressedBytes > MAX_ARCHIVE_BYTES) {
+        fail(new Error(`Repository archive exceeds ${Math.ceil(MAX_ARCHIVE_BYTES / (1024 * 1024))} MB limit.`));
+      }
+    });
+    sourceStream.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))));
+
+    gunzip.on('data', (chunk: Buffer) => {
+      decompressedBytes += chunk.length;
+      if (decompressedBytes > MAX_DECOMPRESSED_BYTES) {
+        fail(
+          new Error(
+            `Extracted repository archive exceeds the ${Math.ceil(MAX_DECOMPRESSED_BYTES / (1024 * 1024))} MB safety limit.`
+          )
+        );
+        return;
+      }
+      decompressedChunks.push(chunk);
+    });
+    gunzip.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))));
+    gunzip.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    });
+
+    sourceStream.pipe(gunzip);
+  });
+
+  return Buffer.concat(decompressedChunks);
+}
+
 export async function downloadAndExtractGitHubRepo(
   meta: GitHubRepoMetadata,
   tokenOverride?: string
@@ -426,22 +482,6 @@ export async function downloadAndExtractGitHubRepo(
     throw new Error(`Repository archive exceeds ${Math.ceil(MAX_ARCHIVE_BYTES / (1024 * 1024))} MB limit.`);
   }
 
-  const arrayBuffer = await res.arrayBuffer();
-  if (arrayBuffer.byteLength > MAX_ARCHIVE_BYTES) {
-    throw new Error(`Repository archive exceeds ${Math.ceil(MAX_ARCHIVE_BYTES / (1024 * 1024))} MB limit.`);
-  }
-
-  const compressed = Buffer.from(arrayBuffer);
-  let tarBuffer: Buffer;
-  try {
-    tarBuffer = zlib.gunzipSync(compressed, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') {
-      throw new Error(
-        `Extracted repository archive exceeds the ${Math.ceil(MAX_DECOMPRESSED_BYTES / (1024 * 1024))} MB safety limit.`
-      );
-    }
-    throw error;
-  }
+  const tarBuffer = await gunzipResponseStream(res);
   return parseTarBuffer(tarBuffer);
 }

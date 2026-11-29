@@ -1,3 +1,4 @@
+import ELK from 'elkjs/lib/elk.bundled.js';
 import type { AnalysisResult } from './analyzer.ts';
 import type {
   DiagramPayload,
@@ -9,6 +10,8 @@ import type {
   SequenceStep,
   WalkthroughStep,
 } from '../src/types/codebase.ts';
+
+const elk = new ELK();
 
 function layoutRow(count: number, index: number, y: number, spacingX = 270): { x: number; y: number } {
   const totalWidth = (count - 1) * spacingX;
@@ -55,10 +58,10 @@ function buildSystemArchitectureDiagram(
     });
   });
 
-  // Layer 1: Major Logical Modules (up to 6 non-entry modules)
+  // Layer 1: Major Logical Modules (up to 12 non-entry modules)
   const nonEntryMods = majorModules
     .filter((m) => m.id !== 'mod:entry_points')
-    .slice(0, 6);
+    .slice(0, 12);
 
   nonEntryMods.forEach((mod, idx) => {
     const pos = layoutRow(nonEntryMods.length, idx, 210, 250);
@@ -238,8 +241,8 @@ function buildDataFlowDiagram(
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 
   if (callEdges.length > 0) {
-    // Pick up to 6 connected call relationships
-    const selectedCalls = callEdges.slice(0, 7);
+    // Pick up to 18 connected call relationships (laid out cleanly via ELK DAG)
+    const selectedCalls = callEdges.slice(0, 18);
     const involvedIds = new Set<string>();
     for (const ce of selectedCalls) {
       involvedIds.add(ce.source);
@@ -779,7 +782,7 @@ function buildClassDiagram(
 
   const nodes: DiagramVisualNode[] = [];
   const edges: DiagramVisualEdge[] = [];
-  const shown = classSymbols.slice(0, 14);
+  const shown = classSymbols.slice(0, 30);
 
   shown.forEach((cls, idx) => {
     const row = Math.floor(idx / 3);
@@ -854,6 +857,152 @@ function buildClassDiagram(
     edges,
     mermaidCode: mLines.join('\n'),
   };
+}
+
+export async function applyElkLayout(diagram: DiagramPayload): Promise<DiagramPayload> {
+  if (!diagram.available || diagram.nodes.length <= 1 || diagram.type === 'sequence') {
+    return diagram;
+  }
+  const nodeIds = new Set(diagram.nodes.map((n) => n.id));
+  const validEdges = diagram.edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target) && e.source !== e.target);
+  try {
+    const layout = await elk.layout({
+      id: diagram.id,
+      layoutOptions: {
+        'elk.algorithm': 'layered',
+        'elk.direction': 'DOWN',
+        'elk.spacing.nodeNode': '48',
+        'elk.layered.spacing.nodeNodeBetweenLayers': '88',
+        'elk.edgeRouting': 'SPLINES',
+      },
+      children: diagram.nodes.map((n) => ({
+        id: n.id,
+        width: 240,
+        height: 84,
+      })),
+      edges: validEdges.map((e) => ({
+        id: e.id,
+        sources: [e.source],
+        targets: [e.target],
+      })),
+    });
+    const posById = new Map<string, { x: number; y: number }>();
+    for (const child of layout.children ?? []) {
+      posById.set(child.id, {
+        x: Math.round(child.x ?? 0) + 40,
+        y: Math.round(child.y ?? 0) + 40,
+      });
+    }
+    return {
+      ...diagram,
+      nodes: diagram.nodes.map((n) => {
+        const pos = posById.get(n.id);
+        return pos ? { ...n, x: pos.x, y: pos.y } : n;
+      }),
+    };
+  } catch {
+    return diagram;
+  }
+}
+
+export async function generateAllDiagramsAsync(
+  repositoryId: string,
+  analysis: AnalysisResult,
+  graph: KnowledgeGraph,
+  majorModules: { id: string; name: string; fileCount: number; description: string }[],
+  fileToModuleId: Map<string, string>
+): Promise<Record<DiagramType, DiagramPayload>> {
+  const base = generateAllDiagrams(repositoryId, analysis, graph, majorModules, fileToModuleId);
+  const [system_architecture, data_flow, cicd_pipeline, deployment, class_diagram] = await Promise.all([
+    applyElkLayout(base.system_architecture),
+    applyElkLayout(base.data_flow),
+    applyElkLayout(base.cicd_pipeline),
+    applyElkLayout(base.deployment),
+    applyElkLayout(base.class_diagram),
+  ]);
+  return {
+    system_architecture,
+    data_flow,
+    sequence: base.sequence,
+    cicd_pipeline,
+    deployment,
+    class_diagram,
+  };
+}
+
+export async function buildModuleDrilldownDiagram(
+  repositoryId: string,
+  moduleId: string,
+  analysis: AnalysisResult,
+  graph: KnowledgeGraph
+): Promise<DiagramPayload | null> {
+  const modNode = graph.nodes.find((n) => n.id === moduleId && n.type === 'module');
+  if (!modNode) return null;
+
+  const containedFileIds = new Set(
+    graph.edges
+      .filter((e) => e.source === moduleId && e.relationship === 'contains')
+      .map((e) => e.target)
+  );
+  const modFiles = analysis.filesMeta.filter((f) => containedFileIds.has(`file:${f.path}`));
+  if (modFiles.length === 0) return null;
+
+  const limitedFiles = modFiles.slice(0, 24);
+  const fileNodeIds = new Set(limitedFiles.map((f) => `file:${f.path}`));
+  const nodes: DiagramVisualNode[] = limitedFiles.map((f, idx) => {
+    const pos = layoutRow(Math.min(4, limitedFiles.length), idx % 4, 40 + Math.floor(idx / 4) * 150, 260);
+    return {
+      id: `file:${f.path}`,
+      graphNodeId: `file:${f.path}`,
+      label: f.name,
+      sublabel: `${f.language} · ${f.symbolIds.length} symbols`,
+      category: 'file',
+      layer: Math.floor(idx / 4),
+      x: pos.x,
+      y: pos.y,
+      file_path: f.path,
+      start_line: 1,
+      end_line: Math.min(40, f.lineCount || 40),
+      description: f.summary,
+      confidence: 'verified',
+      childSymbolIds: f.symbolIds.slice(0, 12),
+      associatedFiles: [f.path],
+    };
+  });
+
+  const edges: DiagramVisualEdge[] = [];
+  const edgeKeys = new Set<string>();
+  for (const ge of graph.edges) {
+    if (ge.relationship === 'imports' && fileNodeIds.has(ge.source) && fileNodeIds.has(ge.target) && ge.source !== ge.target) {
+      const key = `${ge.source}->${ge.target}`;
+      if (edgeKeys.has(key)) continue;
+      edgeKeys.add(key);
+      edges.push({
+        id: `mod_e:${ge.id}`,
+        graphEdgeId: ge.id,
+        source: ge.source,
+        target: ge.target,
+        relationship: 'imports',
+        label: 'imports',
+        confidence: ge.confidence,
+        evidence: ge.evidence,
+        explanation: ge.evidence ? `Imported at ${ge.evidence.file_path}:${ge.evidence.start_line}` : undefined,
+      });
+    }
+  }
+
+  return applyElkLayout({
+    id: `diag:${repositoryId}:module:${moduleId}`,
+    repositoryId,
+    type: 'system_architecture',
+    title: `${modNode.name} Internals`,
+    subtitle: `Internal files and verified dependencies inside ${modNode.name} (${modFiles.length} total file(s)).`,
+    available: nodes.length > 0,
+    summary: `Expanded ${limitedFiles.length} file(s) and ${edges.length} internal import edge(s) for ${modNode.name}.`,
+    coverageNotes: analysis.coverageNotes,
+    nodes,
+    edges,
+  });
 }
 
 export function generateAllDiagrams(

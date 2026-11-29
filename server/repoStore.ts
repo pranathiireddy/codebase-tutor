@@ -5,9 +5,8 @@ import {
   fetchGitHubRepoMetadata,
   parseGitHubUrl,
 } from './github.ts';
-import { analyzeRepositoryFiles, type AnalysisResult } from './analyzer.ts';
-import { buildKnowledgeGraph } from './graph.ts';
-import { buildSequenceDiagram, generateAllDiagrams, generateWalkthrough } from './diagrams.ts';
+import type { AnalysisResult } from './analyzer.ts';
+import { runAnalysisPipelineInWorker } from './analysisWorker.ts';
 import { getPublicRepositoryOwner, setPublicRepositoryOwner } from './db/index.ts';
 import type {
   AnalysisStage,
@@ -29,12 +28,76 @@ export interface AnalyzedRepoData {
 }
 
 const CACHE_DIR = path.resolve(process.cwd(), '.codebase-tutor-cache');
+const MAX_REPOS_IN_RAM = 20;
 const repoStore = new Map<string, AnalyzedRepoData>();
 const recordStore = new Map<string, RepositoryRecord>();
 const ownerByRepositoryId = new Map<string, string | undefined>();
 const inFlightJobs = new Map<string, Promise<RepositoryRecord>>();
 const privateLastAccessedAt = new Map<string, number>();
+const repoEventListeners = new Map<string, Set<(record: RepositoryRecord) => void>>();
 let privateEvictionTimer: ReturnType<typeof setInterval> | undefined;
+let workerRuns = 0;
+let workerFallbacks = 0;
+
+function setRepoInRam(id: string, data: AnalyzedRepoData): void {
+  repoStore.delete(id);
+  repoStore.set(id, data);
+  while (repoStore.size > MAX_REPOS_IN_RAM) {
+    let evicted = false;
+    for (const candidateId of repoStore.keys()) {
+      if (candidateId === PONYTAIL_REPO_ID || inFlightJobs.has(candidateId)) continue;
+      repoStore.delete(candidateId);
+      evicted = true;
+      break;
+    }
+    if (!evicted) break;
+  }
+}
+
+function emitRepoUpdate(id: string): void {
+  const record = recordStore.get(id);
+  const listeners = repoEventListeners.get(id);
+  if (!record || !listeners) return;
+  for (const listener of listeners) {
+    try {
+      listener(record);
+    } catch {
+      // ignore closed listener errors
+    }
+  }
+}
+
+export function subscribeRepositoryEvents(
+  id: string,
+  listener: (record: RepositoryRecord) => void
+): () => void {
+  let set = repoEventListeners.get(id);
+  if (!set) {
+    set = new Set();
+    repoEventListeners.set(id, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = repoEventListeners.get(id);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) repoEventListeners.delete(id);
+  };
+}
+
+export function getRepoStoreStats() {
+  let sseSubscribers = 0;
+  for (const set of repoEventListeners.values()) sseSubscribers += set.size;
+  return {
+    reposInRam: repoStore.size,
+    maxReposInRam: MAX_REPOS_IN_RAM,
+    knownRecords: recordStore.size,
+    inFlightJobs: inFlightJobs.size,
+    sseSubscribers,
+    workerRuns,
+    workerFallbacks,
+  };
+}
 
 function ensureCacheDir(): void {
   if (!fs.existsSync(CACHE_DIR)) {
@@ -89,6 +152,7 @@ function updateStage(id: string, stage: AnalysisStage, progress: number, stageMe
     progress,
     stageMessage,
   });
+  emitRepoUpdate(id);
 }
 
 export async function startRepositoryAnalysis(
@@ -153,13 +217,16 @@ export async function startRepositoryAnalysis(
         const memExisting = repoStore.get(id);
         if (memExisting && memExisting.record.commitSha === meta.commitSha && memExisting.record.stage === 'ready') {
           const cachedRec = { ...memExisting.record, fromCache: true };
+          setRepoInRam(id, memExisting);
           recordStore.set(id, cachedRec);
+          emitRepoUpdate(id);
           return cachedRec;
         }
         const diskCached = loadFromDiskCache(id, meta.commitSha);
         if (diskCached) {
-          repoStore.set(id, diskCached);
+          setRepoInRam(id, diskCached);
           recordStore.set(id, diskCached.record);
+          emitRepoUpdate(id);
           return diskCached.record;
         }
       }
@@ -169,27 +236,21 @@ export async function startRepositoryAnalysis(
       if (!isCurrentJob()) return recordStore.get(id)!;
 
       updateStage(id, 'detecting_stack', 54, `Detecting languages and frameworks across ${files.length} files...`);
-      await new Promise((r) => setTimeout(r, 40));
-      if (!isCurrentJob()) return recordStore.get(id)!;
-
-      updateStage(id, 'detecting_entrypoints', 66, 'Identifying entry points and extracting functions & classes...');
-      const analysis = analyzeRepositoryFiles(files, meta.name, meta.description, truncatedByLimit);
-
-      updateStage(id, 'extracting_symbols', 78, `Indexed ${analysis.symbols.length} functions, classes, and routes...`);
-      await new Promise((r) => setTimeout(r, 30));
-      if (!isCurrentJob()) return recordStore.get(id)!;
-
-      updateStage(id, 'building_graph', 88, 'Building unified repository knowledge graph...');
-      const { graph, majorModules, importantFolders, fileToModuleId } = buildKnowledgeGraph(
+      updateStage(id, 'extracting_symbols', 72, 'Running AST, knowledge graph, and ELK layout pipeline in background worker...');
+      const { result: pipeline, usedWorker } = await runAnalysisPipelineInWorker({
         id,
-        meta.fullName,
-        meta.commitSha,
-        analysis
-      );
-
-      updateStage(id, 'generating_diagrams', 95, 'Generating architecture, flow, sequence, CI/CD, and class diagrams...');
-      const diagrams = generateAllDiagrams(id, analysis, graph, majorModules, fileToModuleId);
-      const walkthrough = generateWalkthrough(analysis, diagrams);
+        fullName: meta.fullName,
+        repoName: meta.name,
+        description: meta.description,
+        commitSha: meta.commitSha,
+        truncatedByLimit,
+        files,
+      });
+      if (usedWorker) workerRuns += 1;
+      else workerFallbacks += 1;
+      if (!isCurrentJob()) return recordStore.get(id)!;
+      const { analysis, graph, majorModules, importantFolders, diagrams, walkthrough } = pipeline;
+      updateStage(id, 'generating_diagrams', 96, 'Finalizing architecture, flow, sequence, CI/CD, and class diagrams...');
 
       const finalRecord: RepositoryRecord = {
         id,
@@ -234,9 +295,10 @@ export async function startRepositoryAnalysis(
       };
 
       if (!isCurrentJob()) return recordStore.get(id)!;
-      repoStore.set(id, fullData);
+      setRepoInRam(id, fullData);
       recordStore.set(id, finalRecord);
       ownerByRepositoryId.set(id, fullData.ownerUserId);
+      emitRepoUpdate(id);
       if (!meta.isPrivate) {
         if (options?.userId) setPublicRepositoryOwner(id, options.userId);
         saveToDiskCache(fullData);
@@ -279,9 +341,20 @@ export function getRepositoryRecord(id: string, userId?: string): RepositoryReco
 }
 
 export function getAnalyzedRepo(id: string, userId?: string): AnalyzedRepoData | undefined {
-  const data = repoStore.get(id);
-  if (!data) return undefined;
-  if (!data.record.isFeaturedDemo && (!userId || data.ownerUserId !== userId)) return undefined;
+  let data = repoStore.get(id);
+  if (!data) {
+    const rec = recordStore.get(id);
+    if (!rec || rec.stage !== 'ready' || !rec.commitSha) return undefined;
+    const ownerUserId = ownerByRepositoryId.get(id);
+    if (!rec.isFeaturedDemo && (!userId || ownerUserId !== userId)) return undefined;
+    const diskCached = loadFromDiskCache(id, rec.commitSha);
+    if (!diskCached) return undefined;
+    data = diskCached;
+    setRepoInRam(id, data);
+  } else {
+    if (!data.record.isFeaturedDemo && (!userId || data.ownerUserId !== userId)) return undefined;
+    setRepoInRam(id, data);
+  }
   if (privateLastAccessedAt.has(id)) privateLastAccessedAt.set(id, Date.now());
   return data;
 }
@@ -322,7 +395,7 @@ export function clearRepositoryCache(userId: string): number {
 }
 
 export function initializeFeaturedDemo(): void {
-  // Restore only the public demo and snapshots with a persisted owner association.
+  // Register cached snapshot metadata lazily without bloating RAM or rewriting disk blobs on startup.
   try {
     if (fs.existsSync(CACHE_DIR)) {
       for (const file of fs.readdirSync(CACHE_DIR)) {
@@ -337,11 +410,11 @@ export function initializeFeaturedDemo(): void {
             getPublicRepositoryOwner(parsed.record.id) === ownerUserId;
           if (parsed?.record?.id && parsed.record.stage === 'ready' && (isFeaturedDemo || hasPersistedOwner)) {
             parsed.record.fromCache = true;
-            parsed.diagrams.sequence = buildSequenceDiagram(parsed.record.id, parsed.analysis, parsed.graph);
-            repoStore.set(parsed.record.id, parsed);
             recordStore.set(parsed.record.id, parsed.record);
             ownerByRepositoryId.set(parsed.record.id, ownerUserId);
-            saveToDiskCache(parsed);
+            if (isFeaturedDemo) {
+              setRepoInRam(parsed.record.id, parsed);
+            }
           }
         } catch {
           // ignore corrupted cache entry

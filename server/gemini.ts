@@ -469,17 +469,13 @@ function parseStructuredAnswer(rawText: string): {
   }
 }
 
-export async function generateGroundedExplanation(
+function buildGroundedPromptPayload(
   repo: AnalyzedRepoData,
   question: string,
   context: ChatContext,
-  history: { role: 'user' | 'assistant'; content: string }[],
-  options?: { apiKeyOverride?: string; modelOverride?: string }
-): Promise<GeminiAnswerResult> {
-  const { ai, isServerKey, fingerprint } = getGeminiClient(options?.apiKeyOverride);
-  let activeModel = resolveModel(options?.modelOverride);
+  history: { role: 'user' | 'assistant'; content: string }[]
+) {
   const retrieved = retrieveRepositoryEvidence(repo, question, context);
-
   const systemInstruction = [
     'You are Plupus, a patient, accurate software engineering mentor helping students and developers understand real repositories.',
     'CRITICAL GROUNDING RULES:',
@@ -506,6 +502,42 @@ export async function generateGroundedExplanation(
     recentHistory ? `RECENT CONVERSATION:\n${recentHistory}\n` : '',
     `STUDENT QUESTION: ${question}`,
   ].join('\n');
+
+  return { retrieved, systemInstruction, prompt };
+}
+
+function extractVerifiedCitationsFromMarkdown(
+  markdown: string,
+  validFiles: Set<string>,
+  fallback: ChatCitation[]
+): ChatCitation[] {
+  const seen = new Set<string>();
+  const verified: ChatCitation[] = [];
+  const citeRe = /([A-Za-z0-9_./-]+\.[A-Za-z0-9]+):L?(\d+)(?:-L?(\d+))?/g;
+  for (const match of markdown.matchAll(citeRe)) {
+    const filePath = match[1];
+    if (!validFiles.has(filePath)) continue;
+    const start = Math.max(1, Number(match[2]) || 1);
+    const end = Math.max(start, Number(match[3]) || start);
+    const key = `${filePath}:${start}-${end}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    verified.push({ file_path: filePath, start_line: start, end_line: end, label: key });
+    if (verified.length >= 6) break;
+  }
+  return verified.length > 0 ? verified : fallback.slice(0, 4);
+}
+
+export async function generateGroundedExplanation(
+  repo: AnalyzedRepoData,
+  question: string,
+  context: ChatContext,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  options?: { apiKeyOverride?: string; modelOverride?: string }
+): Promise<GeminiAnswerResult> {
+  const { ai, isServerKey, fingerprint } = getGeminiClient(options?.apiKeyOverride);
+  let activeModel = resolveModel(options?.modelOverride);
+  const { retrieved, systemInstruction, prompt } = buildGroundedPromptPayload(repo, question, context, history);
 
   const callStructured = (modelName: string) =>
     ai.models.generateContent({
@@ -656,6 +688,91 @@ export async function generateGroundedExplanation(
     answer: rawText || 'No response generated.',
     citations: retrieved.candidateCitations.slice(0, 4),
     confidenceSummary: retrieved.candidateCitations.length > 0 ? 'partial' : 'unknown',
+    modelUsed: activeModel,
+  };
+}
+
+export async function generateGroundedExplanationStream(
+  repo: AnalyzedRepoData,
+  question: string,
+  context: ChatContext,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  onDelta: (chunk: string) => void,
+  options?: { apiKeyOverride?: string; modelOverride?: string }
+): Promise<GeminiAnswerResult> {
+  const { ai, isServerKey, fingerprint } = getGeminiClient(options?.apiKeyOverride);
+  let activeModel = resolveModel(options?.modelOverride);
+  const { retrieved, systemInstruction, prompt } = buildGroundedPromptPayload(repo, question, context, history);
+
+  const runStream = async (modelName: string): Promise<string> => {
+    const stream = await ai.models.generateContentStream({
+      model: modelName,
+      contents: prompt,
+      config: { systemInstruction },
+    });
+    let fullText = '';
+    for await (const chunk of stream) {
+      const part = chunk.text ?? '';
+      if (part) {
+        fullText += part;
+        onDelta(part);
+      }
+    }
+    return fullText;
+  };
+
+  let rawText = '';
+  try {
+    rawText = await runStream(activeModel);
+    markKeyAccepted(fingerprint);
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const explicitlyInvalidKey =
+      raw.includes('API_KEY_INVALID') ||
+      raw.includes('API key not valid') ||
+      raw.includes('leaked');
+    if (explicitlyInvalidKey || isAuthOrKeyError(raw)) {
+      markKeyRejected(fingerprint);
+      throw new Error(
+        isServerKey
+          ? 'GEMINI_API_KEY is missing, invalid, or restricted. Please enter your own Gemini API key in Settings.'
+          : `Your Gemini API key was rejected: ${sanitizeErrorMessage(raw, sanitizeKey(options?.apiKeyOverride))}`
+      );
+    }
+    if (isModelNotFoundError(raw) || (!isServerKey && isAuthOrKeyError(raw))) {
+      const candidates = (await listCompatibleTextModels(ai)).filter((m) => m !== activeModel);
+      let recovered = false;
+      let lastRetryRaw = raw;
+      for (const candidate of candidates.slice(0, 5)) {
+        try {
+          rawText = await runStream(candidate);
+          activeModel = candidate;
+          recovered = true;
+          break;
+        } catch (retryErr) {
+          lastRetryRaw = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        }
+      }
+      if (!recovered) {
+        throw new Error(
+          `Gemini request failed (${sanitizeErrorMessage(lastRetryRaw, sanitizeKey(options?.apiKeyOverride))}).`
+        );
+      }
+      markKeyAccepted(fingerprint);
+    } else if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+      throw new Error('Gemini API rate limit reached (429). Please wait a moment or check your key quota in Settings.');
+    } else {
+      throw new Error(`Gemini API request failed: ${sanitizeErrorMessage(raw, sanitizeKey(options?.apiKeyOverride))}`);
+    }
+  }
+
+  const cleanText = rawText.trim() || 'No response generated.';
+  const validFiles = new Set(Object.keys(repo.analysis.fileContents));
+  const citations = extractVerifiedCitationsFromMarkdown(cleanText, validFiles, retrieved.candidateCitations);
+  return {
+    answer: cleanText,
+    citations,
+    confidenceSummary: citations.length > 0 ? 'verified' : 'partial',
     modelUsed: activeModel,
   };
 }

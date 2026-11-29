@@ -7,6 +7,21 @@ export interface RetrievedEvidence {
   candidateCitations: ChatCitation[];
 }
 
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'this', 'that', 'what', 'does', 'how', 'where', 'why', 'with', 'from',
+  'into', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had', 'will', 'would', 'could',
+  'should', 'can', 'about', 'which', 'when', 'there', 'their', 'they', 'them', 'then', 'than',
+]);
+
+const MAX_EVIDENCE_CHARS = 24_000;
+
+function tokenize(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9_.-]+/)
+    .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+}
+
 function sliceLines(content: string, startLine: number, endLine: number): string {
   const lines = content.split('\n');
   const s = Math.max(1, startLine);
@@ -25,23 +40,36 @@ export function retrieveRepositoryEvidence(
   const blocks: string[] = [];
   const citations: ChatCitation[] = [];
   const seenFiles = new Set<string>();
+  let usedChars = 0;
 
-  const addFileSnippet = (filePath: string, startLine: number, endLine: number, reason: string): void => {
+  const pushBlock = (block: string): boolean => {
+    if (usedChars > 0 && usedChars + block.length > MAX_EVIDENCE_CHARS) {
+      return false;
+    }
+    blocks.push(block);
+    usedChars += block.length;
+    return true;
+  };
+
+  const addFileSnippet = (filePath: string, startLine: number, endLine: number, reason: string): boolean => {
     const content = repo.analysis.fileContents[filePath];
-    if (!content) return;
-    const key = `${filePath}:${startLine}-${endLine}`;
-    if (seenFiles.has(key)) return;
-    seenFiles.add(key);
-
+    if (!content) return false;
     const cappedEnd = Math.min(endLine, startLine + 80);
+    const key = `${filePath}:${startLine}-${cappedEnd}`;
+    if (seenFiles.has(key)) return true;
+
     const numbered = sliceLines(content, startLine, cappedEnd);
-    blocks.push(`FILE: ${filePath} (lines ${startLine}-${cappedEnd}) [${reason}]\n${numbered}`);
+    const block = `FILE: ${filePath} (lines ${startLine}-${cappedEnd}) [${reason}]\n${numbered}`;
+    if (!pushBlock(block)) return false;
+
+    seenFiles.add(key);
     citations.push({
       file_path: filePath,
       start_line: startLine,
       end_line: cappedEnd,
       label: `${filePath}:${startLine}-${cappedEnd}`,
     });
+    return true;
   };
 
   // 1. Repository overview summary
@@ -52,12 +80,12 @@ export function retrieveRepositoryEvidence(
     `Languages: ${(overview?.languages ?? []).map((l) => `${l.name} (${l.percentage}%)`).join(', ') || 'Unknown'}`,
     `Frameworks/Patterns: ${(overview?.frameworks ?? []).join(', ') || 'None detected'}`,
     `Entry points: ${(overview?.entryPoints ?? []).map((e) => `${e.file_path} (${e.reason})`).join('; ') || 'None verified'}`,
-    `Major modules: ${(overview?.majorModules ?? []).slice(0, 6).map((m) => `${m.name} (${m.fileCount} files)`).join(', ')}`,
+    `Major modules: ${(overview?.majorModules ?? []).slice(0, 8).map((m) => `${m.name} (${m.fileCount} files)`).join(', ')}`,
   ].join('\n');
 
   // 2. Attached code block from drag-and-drop or editor selection
   if (ctx.attachedCode) {
-    blocks.push(
+    pushBlock(
       `USER ATTACHED CODE BLOCK (${ctx.attachedCode.file_path}:${ctx.attachedCode.start_line}-${ctx.attachedCode.end_line}):\n${ctx.attachedCode.code}`
     );
     citations.push({
@@ -69,16 +97,19 @@ export function retrieveRepositoryEvidence(
   }
 
   // 3. Selected symbol & graph neighbors
+  const hopSeedNodeIds = new Set<string>();
   if (ctx.selectedSymbolId) {
     const sym = repo.analysis.symbols.find((s) => s.id === ctx.selectedSymbolId);
     if (sym) {
+      hopSeedNodeIds.add(sym.id);
+      hopSeedNodeIds.add(`file:${sym.file_path}`);
       addFileSnippet(sym.file_path, sym.start_line, sym.end_line, `Selected ${sym.kind} ${sym.name}`);
-      const relatedEdges = repo.graph.edges.filter((e) => e.source === sym.id || e.target === sym.id).slice(0, 8);
+      const relatedEdges = repo.graph.edges.filter((e) => e.source === sym.id || e.target === sym.id).slice(0, 10);
       if (relatedEdges.length > 0) {
         const edgeDesc = relatedEdges
           .map((e) => `${e.source} --[${e.relationship} (${e.confidence})]--> ${e.target}`)
           .join('\n');
-        blocks.push(`GRAPH NEIGHBORS FOR ${sym.name}:\n${edgeDesc}`);
+        pushBlock(`GRAPH NEIGHBORS FOR ${sym.name}:\n${edgeDesc}`);
       }
     }
   }
@@ -88,10 +119,12 @@ export function retrieveRepositoryEvidence(
     const diag = repo.diagrams[ctx.selectedDiagramType];
     const node = diag?.nodes.find((n) => n.id === ctx.selectedNodeId || n.graphNodeId === ctx.selectedNodeId);
     if (node) {
-      blocks.push(
+      hopSeedNodeIds.add(node.graphNodeId);
+      pushBlock(
         `SELECTED DIAGRAM NODE (${diag.title}): ${node.label} (${node.category})\nDescription: ${node.description}\nAssociated files: ${(node.associatedFiles ?? []).join(', ') || node.file_path || 'None'}`
       );
       if (node.file_path) {
+        hopSeedNodeIds.add(`file:${node.file_path}`);
         addFileSnippet(
           node.file_path,
           node.start_line ?? 1,
@@ -101,9 +134,9 @@ export function retrieveRepositoryEvidence(
       }
       const nodeEdges = diag.edges
         .filter((e) => e.source === node.id || e.target === node.id)
-        .slice(0, 8);
+        .slice(0, 10);
       if (nodeEdges.length > 0) {
-        blocks.push(
+        pushBlock(
           `CONNECTED EDGES FOR NODE ${node.label}:\n` +
             nodeEdges.map((e) => `${e.source} --[${e.label} | ${e.confidence}]--> ${e.target}`).join('\n')
         );
@@ -113,65 +146,133 @@ export function retrieveRepositoryEvidence(
 
   // 5. Selected file in explorer / code viewer
   if (ctx.selectedFilePath) {
+    hopSeedNodeIds.add(`file:${ctx.selectedFilePath}`);
     const start = ctx.selectedCodeRange?.start_line ?? 1;
     const end = ctx.selectedCodeRange?.end_line ?? 75;
     addFileSnippet(ctx.selectedFilePath, start, end, 'Currently open file');
     const fileEdges = repo.graph.edges
       .filter((e) => e.source === `file:${ctx.selectedFilePath}` || e.target === `file:${ctx.selectedFilePath}`)
-      .slice(0, 10);
+      .slice(0, 12);
     if (fileEdges.length > 0) {
-      blocks.push(
+      pushBlock(
         `FILE DEPENDENCIES FOR ${ctx.selectedFilePath}:\n` +
           fileEdges.map((e) => `${e.source} --[${e.relationship}]--> ${e.target}`).join('\n')
       );
     }
   }
 
-  // 6. Keyword & symbol retrieval from the user's question
-  const tokens = question
-    .toLowerCase()
-    .split(/[^a-z0-9_.-]+/)
-    .filter((t) => t.length >= 3 && !['the', 'and', 'for', 'this', 'that', 'what', 'does', 'how', 'where', 'why', 'with', 'from'].includes(t));
+  // 6. BM25 retrieval across symbols & files + 1-hop graph proximity expansion
+  const queryTokens = Array.from(new Set(tokenize(question)));
+  if (queryTokens.length > 0) {
+    const k1 = 1.5;
+    const b = 0.75;
 
-  if (tokens.length > 0) {
-    // Score symbols
-    const scoredSymbols = repo.analysis.symbols
-      .map((sym) => {
-        const hay = `${sym.name} ${sym.file_path} ${sym.description}`.toLowerCase();
-        const score = tokens.reduce((acc, tok) => acc + (hay.includes(tok) ? 1 : 0), 0);
-        return { sym, score };
-      })
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 4);
-
-    for (const { sym } of scoredSymbols) {
-      addFileSnippet(sym.file_path, sym.start_line, sym.end_line, `Matched symbol ${sym.name}`);
+    // 6a. BM25 symbol scoring
+    const symDocs = repo.analysis.symbols.map((sym) => {
+      const terms = tokenize(`${sym.name} ${sym.name.replace(/[._]/g, ' ')} ${sym.file_path} ${sym.description}`);
+      const tf = new Map<string, number>();
+      for (const term of terms) tf.set(term, (tf.get(term) ?? 0) + 1);
+      return { sym, len: terms.length, tf };
+    });
+    const avgSymLen = symDocs.reduce((acc, d) => acc + d.len, 0) / Math.max(1, symDocs.length);
+    const symDf = new Map<string, number>();
+    for (const qTok of queryTokens) {
+      let count = 0;
+      for (const doc of symDocs) if (doc.tf.has(qTok)) count++;
+      symDf.set(qTok, count);
     }
 
-    // Score files
-    const scoredFiles = repo.analysis.filesMeta
-      .filter((f) => f.role !== 'asset')
-      .map((f) => {
-        const content = repo.analysis.fileContents[f.path] ?? '';
-        const hay = `${f.path} ${f.summary}`.toLowerCase();
-        let score = tokens.reduce((acc, tok) => acc + (hay.includes(tok) ? 3 : 0), 0);
-        if (score === 0 && content) {
-          const lc = content.slice(0, 6000).toLowerCase();
-          score = tokens.reduce((acc, tok) => acc + (lc.includes(tok) ? 1 : 0), 0);
+    const rankedSymbols = symDocs
+      .map((doc) => {
+        let score = 0;
+        for (const qTok of queryTokens) {
+          const df = symDf.get(qTok) ?? 0;
+          const freq = doc.tf.get(qTok) ?? 0;
+          if (freq === 0) continue;
+          const idf = Math.log(1 + (symDocs.length - df + 0.5) / (df + 0.5));
+          const norm = freq + k1 * (1 - b + (b * doc.len) / Math.max(1, avgSymLen));
+          score += idf * ((freq * (k1 + 1)) / norm);
         }
-        return { file: f, score };
+        if (doc.sym.name.toLowerCase() === question.trim().toLowerCase()) score += 5;
+        return { sym: doc.sym, score };
       })
       .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 4);
+      .sort((a, bScore) => bScore.score - a.score)
+      .slice(0, 6);
 
-    for (const { file } of scoredFiles) {
-      addFileSnippet(file.path, 1, 60, 'Keyword/content match');
+    for (const { sym } of rankedSymbols) {
+      hopSeedNodeIds.add(sym.id);
+      hopSeedNodeIds.add(`file:${sym.file_path}`);
+      addFileSnippet(sym.file_path, sym.start_line, sym.end_line, `BM25 symbol match: ${sym.name}`);
+    }
+
+    // 6b. BM25 file scoring
+    const eligibleFiles = repo.analysis.filesMeta.filter((f) => f.role !== 'asset');
+    const fileDocs = eligibleFiles.map((file) => {
+      const content = repo.analysis.fileContents[file.path] ?? '';
+      const terms = tokenize(
+        `${file.path} ${file.path} ${file.summary} ${file.exports.join(' ')} ${content.slice(0, 8000)}`
+      );
+      const tf = new Map<string, number>();
+      for (const term of terms) tf.set(term, (tf.get(term) ?? 0) + 1);
+      return { file, len: terms.length, tf };
+    });
+    const avgFileLen = fileDocs.reduce((acc, d) => acc + d.len, 0) / Math.max(1, fileDocs.length);
+    const fileDf = new Map<string, number>();
+    for (const qTok of queryTokens) {
+      let count = 0;
+      for (const doc of fileDocs) if (doc.tf.has(qTok)) count++;
+      fileDf.set(qTok, count);
+    }
+
+    const rankedFiles = fileDocs
+      .map((doc) => {
+        let score = 0;
+        for (const qTok of queryTokens) {
+          const df = fileDf.get(qTok) ?? 0;
+          const freq = doc.tf.get(qTok) ?? 0;
+          if (freq === 0) continue;
+          const idf = Math.log(1 + (fileDocs.length - df + 0.5) / (df + 0.5));
+          const norm = freq + k1 * (1 - b + (b * doc.len) / Math.max(1, avgFileLen));
+          score += idf * ((freq * (k1 + 1)) / norm);
+        }
+        return { file: doc.file, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, bScore) => bScore.score - a.score)
+      .slice(0, 6);
+
+    for (const { file } of rankedFiles) {
+      hopSeedNodeIds.add(`file:${file.path}`);
+      addFileSnippet(file.path, 1, 65, 'BM25 file relevance match');
     }
   }
 
-  // 7. Always include README & primary entry point for repository-wide grounding if blocks are sparse
+  // 7. 1-hop graph proximity expansion (callers, callees, and direct imports)
+  if (hopSeedNodeIds.size > 0 && usedChars < MAX_EVIDENCE_CHARS * 0.85) {
+    const nodeById = new Map(repo.graph.nodes.map((n) => [n.id, n]));
+    const neighborEdges = repo.graph.edges.filter(
+      (e) =>
+        (e.relationship === 'calls' || e.relationship === 'imports' || e.relationship === 'inherits') &&
+        (hopSeedNodeIds.has(e.source) || hopSeedNodeIds.has(e.target))
+    );
+    const addedNeighbors = new Set<string>();
+    for (const edge of neighborEdges) {
+      const neighborId = hopSeedNodeIds.has(edge.source) ? edge.target : edge.source;
+      if (addedNeighbors.has(neighborId) || hopSeedNodeIds.has(neighborId)) continue;
+      addedNeighbors.add(neighborId);
+      const node = nodeById.get(neighborId);
+      if (!node?.file_path) continue;
+      const start = node.start_line ?? 1;
+      const end = node.end_line ?? Math.min(start + 45, 55);
+      if (!addFileSnippet(node.file_path, start, end, `1-hop ${edge.relationship} neighbor (${node.name})`)) {
+        break;
+      }
+      if (addedNeighbors.size >= 5) break;
+    }
+  }
+
+  // 8. Always include README & primary entry point for repository-wide grounding if blocks are sparse
   if (blocks.length < 3) {
     const readme = repo.analysis.filesMeta.find((f) => f.path.toLowerCase() === 'readme.md');
     if (readme) addFileSnippet(readme.path, 1, 70, 'Repository README');
@@ -181,17 +282,9 @@ export function retrieveRepositoryEvidence(
     if (pkg) addFileSnippet(pkg.path, 1, 60, 'Package manifest');
   }
 
-  // Trim total evidence size safely for model context
-  const cappedBlocks = blocks.slice(0, 8);
-  const contextParts: string[] = [];
-  if (ctx.selectedFilePath) contextParts.push(`File: ${ctx.selectedFilePath}`);
-  if (ctx.selectedSymbolName) contextParts.push(`Symbol: ${ctx.selectedSymbolName}`);
-  if (ctx.selectedNodeName) contextParts.push(`Node: ${ctx.selectedNodeName}`);
-  if (ctx.attachedCode) contextParts.push(`Attached snippet (${ctx.attachedCode.file_path}:${ctx.attachedCode.start_line}-${ctx.attachedCode.end_line})`);
-
   return {
-    contextSummary: `${overviewText}\n\nActive Workspace Focus: ${contextParts.join(' · ') || 'Repository-wide overview'}`,
-    evidenceBlocks: cappedBlocks,
-    candidateCitations: citations.slice(0, 10),
+    contextSummary: overviewText,
+    evidenceBlocks: blocks,
+    candidateCitations: citations,
   };
 }

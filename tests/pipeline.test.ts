@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseGitHubUrl } from '../server/github.ts';
 import { analyzeRepositoryFiles } from '../server/analyzer.ts';
 import { buildKnowledgeGraph } from '../server/graph.ts';
-import { generateAllDiagrams } from '../server/diagrams.ts';
+import { buildModuleDrilldownDiagram, generateAllDiagrams, generateAllDiagramsAsync } from '../server/diagrams.ts';
 import { retrieveRepositoryEvidence } from '../server/retriever.ts';
 import type { AnalyzedRepoData } from '../server/repoStore.ts';
 
@@ -125,5 +125,104 @@ describe('repository parsing, graph, diagrams, and retrieval pipeline', () => {
     expect(evidence.contextSummary).toContain('owner/sample-app');
     expect(evidence.evidenceBlocks.some((b) => b.includes('src/helper.ts'))).toBe(true);
     expect(evidence.candidateCitations.length).toBeGreaterThan(0);
+  });
+
+  it('resolves tsconfig @/* aliases, parses JSX/re-exports/Go, builds traceIndex, runs ELK layout + drilldown, and retrieves 1-hop neighbors', async () => {
+    const rawFiles = [
+      {
+        path: 'package.json',
+        content: JSON.stringify({ name: 'multi-lang', dependencies: { react: '^19.0.0' } }),
+      },
+      {
+        path: 'tsconfig.json',
+        content: JSON.stringify({
+          compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } },
+        }),
+      },
+      {
+        path: 'src/lib/banner.ts',
+        content: [
+          'export function formatBanner(label: string) {',
+          '  return `[${label}]`;',
+          '}',
+        ].join('\n'),
+      },
+      {
+        path: 'src/lib/index.ts',
+        content: "export { formatBanner } from '@/lib/banner';\n",
+      },
+      {
+        path: 'src/App.tsx',
+        content: [
+          "import { formatBanner } from '@/lib/index';",
+          'export function WelcomeCard({ name }: { name: string }) {',
+          '  return formatBanner(name);',
+          '}',
+          'export function App() {',
+          '  return <WelcomeCard name="plupus" />;',
+          '}',
+        ].join('\n'),
+      },
+      {
+        path: 'cmd/worker.go',
+        content: [
+          'package main',
+          'func RunWorker(job string) string {',
+          '  return job',
+          '}',
+        ].join('\n'),
+      },
+    ];
+    const files = rawFiles.map((file) => ({ ...file, size: file.content.length, isBinary: false }));
+
+    const analysis = analyzeRepositoryFiles(files, 'multi-lang', 'Alias and multi-language repo', false);
+    const appMeta = analysis.filesMeta.find((f) => f.path === 'src/App.tsx');
+    expect(appMeta?.imports.some((i) => i.resolvedPath === 'src/lib/index.ts')).toBe(true);
+    expect(analysis.symbols.some((s) => s.name === 'WelcomeCard')).toBe(true);
+    expect(analysis.symbols.some((s) => s.name === 'RunWorker' && s.language === 'Go')).toBe(true);
+    expect(analysis.traceIndex?.formatbanner?.length).toBeGreaterThan(0);
+
+    const { graph, majorModules, fileToModuleId } = buildKnowledgeGraph(
+      'alias__repo',
+      'owner/multi-lang',
+      'cafebabe',
+      analysis
+    );
+    const diagrams = await generateAllDiagramsAsync('alias__repo', analysis, graph, majorModules, fileToModuleId);
+    expect(diagrams.system_architecture.available).toBe(true);
+    expect(diagrams.system_architecture.nodes.length).toBeGreaterThan(0);
+
+    const moduleNode = diagrams.system_architecture.nodes.find((n) => n.id.startsWith('mod:'));
+    expect(moduleNode).toBeDefined();
+    const drilldown = await buildModuleDrilldownDiagram('alias__repo', moduleNode!.id, analysis, graph);
+    expect(drilldown?.available).toBe(true);
+    expect(drilldown?.nodes.length).toBeGreaterThan(0);
+    expect(await buildModuleDrilldownDiagram('alias__repo', 'mod:does_not_exist', analysis, graph)).toBeNull();
+
+    const repoData: AnalyzedRepoData = {
+      record: {
+        id: 'alias__repo',
+        owner: 'owner',
+        name: 'multi-lang',
+        fullName: 'owner/multi-lang',
+        url: 'https://github.com/owner/multi-lang',
+        description: 'Alias and multi-language repo',
+        defaultBranch: 'main',
+        commitSha: 'cafebabe',
+        isFeaturedDemo: false,
+        stage: 'ready',
+        progress: 100,
+        stageMessage: 'Ready',
+      },
+      analysis,
+      graph,
+      diagrams,
+    };
+
+    const retrieved = retrieveRepositoryEvidence(repoData, 'How does App render WelcomeCard?', {
+      selectedFilePath: 'src/App.tsx',
+    });
+    expect(retrieved.evidenceBlocks.some((b) => b.includes('WelcomeCard'))).toBe(true);
+    expect(retrieved.candidateCitations.some((c) => c.file_path === 'src/App.tsx')).toBe(true);
   });
 });

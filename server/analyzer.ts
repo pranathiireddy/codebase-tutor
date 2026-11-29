@@ -1,4 +1,5 @@
 import * as yaml from 'js-yaml';
+import { parse as babelParse } from '@babel/parser';
 import type { IngestedFile } from './github.ts';
 import type {
   AnalyzedFileMeta,
@@ -34,11 +35,20 @@ export interface DeploymentUnitSpec {
   end_line: number;
 }
 
+export interface TraceMatch {
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  symbol_id?: string;
+  rank: number;
+}
+
 export interface AnalysisResult {
   filesMeta: AnalyzedFileMeta[];
   fileContents: Record<string, string>;
   fileTree: FileTreeNode[];
   symbols: ExtractedSymbol[];
+  traceIndex?: Record<string, TraceMatch[]>;
   languages: { name: string; files: number; percentage: number }[];
   frameworks: string[];
   packageManagers: string[];
@@ -159,12 +169,77 @@ function extractJsCalls(lines: string[], startIdx: number, endLine: number): str
   return Array.from(calls);
 }
 
-function parseParamsList(rawParams: string): string[] {
-  if (!rawParams.trim()) return [];
-  return rawParams
-    .split(',')
-    .map((p) => p.trim().split(':')[0]?.split('=')[0]?.trim())
-    .filter(Boolean);
+type AstNode = Record<string, any>;
+
+const AST_CALL_SKIP = new Set([
+  'if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'await', 'new',
+  'function', 'import', 'require', 'console', 'Object', 'Array', 'JSON', 'Math', 'Promise',
+  'String', 'Number', 'Boolean', 'Set', 'Map', 'Date', 'Error',
+]);
+
+function walkAst(node: unknown, visit: (n: AstNode) => void): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkAst(item, visit);
+    return;
+  }
+  const rec = node as AstNode;
+  if (typeof rec.type === 'string') visit(rec);
+  for (const key of Object.keys(rec)) {
+    if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra' || key === 'comments' || key === 'tokens') {
+      continue;
+    }
+    const val = rec[key];
+    if (val && typeof val === 'object') walkAst(val, visit);
+  }
+}
+
+function getAstMemberName(node: AstNode | undefined | null): string {
+  if (!node || typeof node !== 'object') return '';
+  if (node.type === 'Identifier' || node.type === 'JSXIdentifier') return String(node.name ?? '');
+  if (node.type === 'ThisExpression') return 'this';
+  if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+    const obj = getAstMemberName(node.object);
+    const prop = node.property?.type === 'Identifier' ? String(node.property.name ?? '') : '';
+    return obj && prop ? `${obj}.${prop}` : prop || obj;
+  }
+  if (node.type === 'JSXMemberExpression') {
+    const obj = getAstMemberName(node.object);
+    const prop = node.property?.name ? String(node.property.name) : '';
+    return obj && prop ? `${obj}.${prop}` : prop || obj;
+  }
+  return '';
+}
+
+function extractParamName(param: AstNode | undefined | null): string {
+  if (!param || typeof param !== 'object') return '';
+  if (param.type === 'Identifier') return String(param.name ?? '');
+  if (param.type === 'AssignmentPattern') return extractParamName(param.left);
+  if (param.type === 'RestElement') return `...${extractParamName(param.argument)}`;
+  if (param.type === 'TSParameterProperty') return extractParamName(param.parameter);
+  if (param.type === 'ObjectPattern') return '{...}';
+  if (param.type === 'ArrayPattern') return '[...]';
+  return '';
+}
+
+function extractAstCalls(fnNode: AstNode): string[] {
+  const calls = new Set<string>();
+  const addCallee = (raw: string) => {
+    if (!raw) return;
+    const root = raw.split('.')[0];
+    if (AST_CALL_SKIP.has(raw) || AST_CALL_SKIP.has(root)) return;
+    calls.add(raw);
+    if (raw.includes('.')) calls.add(raw.split('.').pop()!);
+  };
+  walkAst(fnNode.body ?? fnNode, (child) => {
+    if (child.type === 'CallExpression' || child.type === 'OptionalCallExpression') {
+      addCallee(getAstMemberName(child.callee));
+    } else if (child.type === 'JSXOpeningElement') {
+      const name = getAstMemberName(child.name);
+      if (name && /^[A-Z]/.test(name)) addCallee(name);
+    }
+  });
+  return Array.from(calls);
 }
 
 function parseTsOrJsFile(
@@ -176,174 +251,240 @@ function parseTsOrJsFile(
   exports: string[];
   symbols: ExtractedSymbol[];
 } {
-  const lines = content.split('\n');
   const imports: ImportInfo[] = [];
   const exports: string[] = [];
   const symbols: ExtractedSymbol[] = [];
+  const lower = filePath.toLowerCase();
+  const isTs = language === 'TypeScript' || /\.(?:tsx?|mts|cts)$/.test(lower);
+  const allowJsx = /\.(?:tsx|jsx|js|mjs|cjs)$/.test(lower) || (!lower.endsWith('.ts') && !lower.endsWith('.mts') && !lower.endsWith('.cts'));
+  const plugins: any[] = ['decorators-legacy'];
+  if (isTs) plugins.push('typescript');
+  if (allowJsx) plugins.push('jsx');
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+  let ast: AstNode;
+  try {
+    ast = babelParse(content, {
+      sourceType: 'unambiguous',
+      errorRecovery: true,
+      allowReturnOutsideFunction: true,
+      plugins,
+    }) as unknown as AstNode;
+  } catch {
+    return { imports, exports, symbols };
+  }
 
-    // ES import statements (single-line or starting line)
-    const impMatch = trimmed.match(/^import\s+(?:type\s+)?(?:(.+?)\s+from\s+)?['"]([^'"]+)['"]/);
-    if (impMatch) {
-      const clause = impMatch[1] ?? '';
-      const specifiers = clause
-        .replace(/[{}]/g, ' ')
-        .split(',')
-        .map((s) => s.trim().split(/\s+as\s+/).pop()?.trim())
-        .filter((s): s is string => Boolean(s));
-      imports.push({ source: impMatch[2], specifiers, line: i + 1 });
-      continue;
+  const lineRange = (node: AstNode): { start: number; end: number } => ({
+    start: node.loc?.start?.line ?? 1,
+    end: node.loc?.end?.line ?? node.loc?.start?.line ?? 1,
+  });
+
+  const recordFunctionSymbol = (
+    name: string,
+    fnNode: AstNode,
+    outerNode: AstNode,
+    isExported: boolean
+  ) => {
+    if (!name) return;
+    const params = ((fnNode.params as AstNode[] | undefined) ?? [])
+      .map(extractParamName)
+      .filter(Boolean);
+    const { start, end } = lineRange(outerNode);
+    if (isExported) exports.push(name);
+    symbols.push({
+      id: `fn:${filePath}:${name}:${start}`,
+      kind: 'function',
+      name,
+      file_path: filePath,
+      start_line: start,
+      end_line: end,
+      language,
+      signature: `${name}(${params.join(', ')})`,
+      parameters: params,
+      calls: extractAstCalls(fnNode),
+      description: `Function ${name}(${params.join(', ')}) defined in ${filePath}`,
+      confidence: 'verified',
+    });
+  };
+
+  const processStatement = (stmt: AstNode, isExported = false) => {
+    if (!stmt || typeof stmt !== 'object') return;
+    const { start, end } = lineRange(stmt);
+
+    if (stmt.type === 'ImportDeclaration' && stmt.source?.value) {
+      const specifiers = ((stmt.specifiers as AstNode[] | undefined) ?? [])
+        .map((s) => s.local?.name ?? s.imported?.name)
+        .filter((n): n is string => Boolean(n));
+      imports.push({ source: String(stmt.source.value), specifiers, line: start });
+      return;
     }
 
-    // Multi-line import tail: } from '...'
-    const fromTail = trimmed.match(/^\}?\s*from\s+['"]([^'"]+)['"]/);
-    if (fromTail && !trimmed.startsWith('export')) {
-      imports.push({ source: fromTail[1], specifiers: [], line: i + 1 });
-      continue;
+    if (stmt.type === 'ExportNamedDeclaration') {
+      const specifiers = ((stmt.specifiers as AstNode[] | undefined) ?? [])
+        .map((s) => s.exported?.name ?? s.exported?.value ?? s.local?.name)
+        .filter((n): n is string => Boolean(n));
+      exports.push(...specifiers);
+      if (stmt.source?.value) {
+        imports.push({ source: String(stmt.source.value), specifiers, line: start });
+      }
+      if (stmt.declaration) processStatement(stmt.declaration, true);
+      return;
     }
 
-    // CommonJS require('...')
-    const reqMatches = trimmed.matchAll(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g);
-    for (const rm of reqMatches) {
-      imports.push({ source: rm[1], specifiers: [], line: i + 1 });
+    if (stmt.type === 'ExportAllDeclaration' && stmt.source?.value) {
+      imports.push({ source: String(stmt.source.value), specifiers: ['*'], line: start });
+      return;
     }
 
-    // Class declaration
-    const classMatch = trimmed.match(/^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+extends\s+([A-Za-z0-9_$.]+))?(?:\s+implements\s+([A-Za-z0-9_$.\s,]+))?/);
-    if (classMatch) {
-      const className = classMatch[1];
-      const endLine = findBraceBlockEnd(lines, i);
-      if (trimmed.startsWith('export')) exports.push(className);
+    if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
+      if (stmt.declaration.type === 'Identifier' && stmt.declaration.name) {
+        exports.push(String(stmt.declaration.name));
+      } else {
+        processStatement(stmt.declaration, true);
+      }
+      return;
+    }
+
+    if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
+      const className = String(stmt.id.name);
+      if (isExported) exports.push(className);
       const methods: string[] = [];
       const attributes: string[] = [];
-      for (let j = i + 1; j < Math.min(endLine - 1, lines.length); j++) {
-        const mTrim = lines[j].trim();
-        const methodMatch = mTrim.match(/^(?:public\s+|private\s+|protected\s+|static\s+|async\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(([^)]*)\)/);
-        if (methodMatch && !['if', 'for', 'while', 'switch', 'catch', 'constructor'].includes(methodMatch[1])) {
-          methods.push(methodMatch[1]);
-          const mEnd = findBraceBlockEnd(lines, j);
+      const extendsName = getAstMemberName(stmt.superClass) || undefined;
+      const implementsNames = ((stmt.implements as AstNode[] | undefined) ?? [])
+        .map((imp) => imp.expression?.name ?? imp.id?.name)
+        .filter((n): n is string => Boolean(n));
+
+      for (const member of (stmt.body?.body as AstNode[] | undefined) ?? []) {
+        if (
+          (member.type === 'ClassMethod' || member.type === 'ClassPrivateMethod') &&
+          member.kind !== 'constructor'
+        ) {
+          const mName = member.key?.name ?? member.key?.id?.name;
+          if (!mName) continue;
+          const mRange = lineRange(member);
+          const params = ((member.params as AstNode[] | undefined) ?? []).map(extractParamName).filter(Boolean);
+          methods.push(String(mName));
           symbols.push({
-            id: `method:${filePath}:${className}.${methodMatch[1]}:${j + 1}`,
+            id: `method:${filePath}:${className}.${mName}:${mRange.start}`,
             kind: 'method',
-            name: `${className}.${methodMatch[1]}`,
+            name: `${className}.${mName}`,
             parent_class: className,
             file_path: filePath,
-            start_line: j + 1,
-            end_line: mEnd,
+            start_line: mRange.start,
+            end_line: mRange.end,
             language,
-            signature: `${methodMatch[1]}(${parseParamsList(methodMatch[2]).join(', ')})`,
-            parameters: parseParamsList(methodMatch[2]),
-            calls: extractJsCalls(lines, j, mEnd),
-            description: `Method ${methodMatch[1]} on class ${className}`,
+            signature: `${mName}(${params.join(', ')})`,
+            parameters: params,
+            calls: extractAstCalls(member),
+            description: `Method ${mName} on class ${className}`,
             confidence: 'verified',
           });
-        } else {
-          const propMatch = mTrim.match(/^(?:readonly\s+|private\s+|public\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::|=|;)/);
-          if (propMatch && !['return', 'const', 'let', 'var', 'this'].includes(propMatch[1])) {
-            attributes.push(propMatch[1]);
-          }
+        } else if (member.type === 'ClassProperty' || member.type === 'PropertyDefinition') {
+          const pName = member.key?.name;
+          if (pName) attributes.push(String(pName));
         }
       }
 
       symbols.push({
-        id: `class:${filePath}:${className}:${i + 1}`,
+        id: `class:${filePath}:${className}:${start}`,
         kind: 'class',
         name: className,
         file_path: filePath,
-        start_line: i + 1,
-        end_line: endLine,
+        start_line: start,
+        end_line: end,
         language,
-        extends_name: classMatch[2],
-        implements_names: classMatch[3] ? classMatch[3].split(',').map((s) => s.trim()).filter(Boolean) : [],
+        extends_name: extendsName,
+        implements_names: implementsNames,
         methods,
         attributes,
-        calls: extractJsCalls(lines, i, endLine),
+        calls: extractAstCalls(stmt.body ?? stmt),
         description: `Class ${className} in ${filePath}`,
         confidence: 'verified',
       });
-      continue;
+      return;
     }
 
-    // Function declaration: function name(...)
-    const fnMatch = trimmed.match(/^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)/);
-    if (fnMatch) {
-      const fnName = fnMatch[1];
-      const params = parseParamsList(fnMatch[2]);
-      const endLine = findBraceBlockEnd(lines, i);
-      if (trimmed.startsWith('export')) exports.push(fnName);
-      symbols.push({
-        id: `fn:${filePath}:${fnName}:${i + 1}`,
-        kind: 'function',
-        name: fnName,
-        file_path: filePath,
-        start_line: i + 1,
-        end_line: endLine,
-        language,
-        signature: `${fnName}(${params.join(', ')})`,
-        parameters: params,
-        calls: extractJsCalls(lines, i, endLine),
-        description: `Function ${fnName}(${params.join(', ')}) defined in ${filePath}`,
-        confidence: 'verified',
-      });
-      continue;
+    if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
+      recordFunctionSymbol(String(stmt.id.name), stmt, stmt, isExported);
+      return;
     }
 
-    // Arrow / function expression assigned to const/let: const foo = (...) => ...
-    const arrowMatch = trimmed.match(/^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s+)?(?:\(([^)]*)\)|([A-Za-z_$][A-Za-z0-9_$]*))\s*(?::\s*[^=]+)?=>/);
-    if (arrowMatch) {
-      const fnName = arrowMatch[1];
-      const params = parseParamsList(arrowMatch[2] ?? arrowMatch[3] ?? '');
-      const endLine = findBraceBlockEnd(lines, i);
-      if (trimmed.startsWith('export')) exports.push(fnName);
-      symbols.push({
-        id: `fn:${filePath}:${fnName}:${i + 1}`,
-        kind: 'function',
-        name: fnName,
-        file_path: filePath,
-        start_line: i + 1,
-        end_line: endLine,
-        language,
-        signature: `${fnName}(${params.join(', ')})`,
-        parameters: params,
-        calls: extractJsCalls(lines, i, endLine),
-        description: `Function ${fnName}(${params.join(', ')}) defined in ${filePath}`,
-        confidence: 'verified',
-      });
-      continue;
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of (stmt.declarations as AstNode[] | undefined) ?? []) {
+        const name = decl.id?.name ? String(decl.id.name) : '';
+        if (
+          name &&
+          decl.init &&
+          (decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression')
+        ) {
+          recordFunctionSymbol(name, decl.init, stmt, isExported);
+        } else if (name && isExported) {
+          exports.push(name);
+        }
+      }
+      return;
     }
 
-    // Express / HTTP route handlers: app.get('/api/...', ...)
-    const routeMatch = trimmed.match(/\b(?:app|router|server|api)\.(get|post|put|patch|delete)\(\s*['"]([^'"]+)['"]/i);
-    if (routeMatch) {
-      const endLine = findBraceBlockEnd(lines, i);
-      symbols.push({
-        id: `route:${filePath}:${routeMatch[1].toUpperCase()}:${routeMatch[2]}:${i + 1}`,
-        kind: 'api_route',
-        name: `${routeMatch[1].toUpperCase()} ${routeMatch[2]}`,
-        file_path: filePath,
-        start_line: i + 1,
-        end_line: endLine,
-        language,
-        signature: `${routeMatch[1].toUpperCase()} ${routeMatch[2]}`,
-        calls: extractJsCalls(lines, i, endLine),
-        description: `HTTP route handler ${routeMatch[1].toUpperCase()} ${routeMatch[2]}`,
-        confidence: 'verified',
-      });
+    if ((stmt.type === 'TSTypeAliasDeclaration' || stmt.type === 'TSInterfaceDeclaration' || stmt.type === 'TSEnumDeclaration') && stmt.id?.name && isExported) {
+      exports.push(String(stmt.id.name));
     }
+  };
 
-    // CommonJS module.exports
-    const cjsExp = trimmed.match(/module\.exports\s*=\s*\{([^}]+)\}/);
-    if (cjsExp) {
-      cjsExp[1].split(',').forEach((e) => {
-        const clean = e.trim().split(':')[0]?.trim();
-        if (clean) exports.push(clean);
-      });
-    }
+  for (const stmt of (ast.program?.body as AstNode[] | undefined) ?? []) {
+    processStatement(stmt, false);
   }
+
+  // Walk entire AST for dynamic imports, CommonJS require/exports, and HTTP route registrations
+  const seenRouteIds = new Set<string>();
+  walkAst(ast.program, (node) => {
+    if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') {
+      const { start, end } = lineRange(node);
+      if (node.callee?.type === 'Import' && node.arguments?.[0]?.type === 'StringLiteral') {
+        imports.push({ source: String(node.arguments[0].value), specifiers: [], line: start });
+      } else if (
+        node.callee?.type === 'Identifier' &&
+        node.callee.name === 'require' &&
+        node.arguments?.[0]?.type === 'StringLiteral'
+      ) {
+        imports.push({ source: String(node.arguments[0].value), specifiers: [], line: start });
+      } else if (node.callee?.type === 'MemberExpression') {
+        const calleeName = getAstMemberName(node.callee);
+        const routeMatch = calleeName.match(/^(?:app|router|server|api)\.(get|post|put|patch|delete)$/i);
+        const firstArg = node.arguments?.[0];
+        if (routeMatch && firstArg?.type === 'StringLiteral') {
+          const method = routeMatch[1].toUpperCase();
+          const routePath = String(firstArg.value);
+          const id = `route:${filePath}:${method}:${routePath}:${start}`;
+          if (!seenRouteIds.has(id)) {
+            seenRouteIds.add(id);
+            symbols.push({
+              id,
+              kind: 'api_route',
+              name: `${method} ${routePath}`,
+              file_path: filePath,
+              start_line: start,
+              end_line: end,
+              language,
+              signature: `${method} ${routePath}`,
+              calls: extractAstCalls(node),
+              description: `HTTP route handler ${method} ${routePath}`,
+              confidence: 'verified',
+            });
+          }
+        }
+      }
+    } else if (node.type === 'AssignmentExpression' && node.left?.type === 'MemberExpression') {
+      const leftName = getAstMemberName(node.left);
+      if (leftName === 'module.exports' && node.right?.type === 'ObjectExpression') {
+        for (const prop of (node.right.properties as AstNode[] | undefined) ?? []) {
+          const keyName = prop.key?.name ?? prop.key?.value;
+          if (keyName) exports.push(String(keyName));
+        }
+      } else if (leftName.startsWith('exports.') && leftName.length > 'exports.'.length) {
+        exports.push(leftName.slice('exports.'.length));
+      }
+    }
+  });
 
   return {
     imports,
@@ -569,6 +710,155 @@ function parseShellFunctions(filePath: string, content: string, language: string
   return symbols;
 }
 
+function parseBraceLanguageFile(
+  filePath: string,
+  content: string,
+  language: 'Go' | 'Rust' | 'Java' | 'C++' | 'C' | 'C/C++'
+): {
+  imports: ImportInfo[];
+  exports: string[];
+  symbols: ExtractedSymbol[];
+} {
+  const lines = content.split('\n');
+  const imports: ImportInfo[] = [];
+  const exports: string[] = [];
+  const symbols: ExtractedSymbol[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+
+    if (language === 'Go') {
+      const goImp = trimmed.match(/^import\s+(?:[A-Za-z_][A-Za-z0-9_]*\s+)?"([^"]+)"/);
+      if (goImp) {
+        imports.push({ source: goImp[1], specifiers: [], line: i + 1 });
+        continue;
+      }
+      const goType = trimmed.match(/^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b/);
+      if (goType) {
+        const endLine = findBraceBlockEnd(lines, i);
+        if (/^[A-Z]/.test(goType[1])) exports.push(goType[1]);
+        symbols.push({
+          id: `class:${filePath}:${goType[1]}:${i + 1}`,
+          kind: 'class',
+          name: goType[1],
+          file_path: filePath,
+          start_line: i + 1,
+          end_line: endLine,
+          language,
+          calls: extractJsCalls(lines, i, endLine),
+          description: `Go type ${goType[1]} in ${filePath}`,
+          confidence: 'verified',
+        });
+        continue;
+      }
+      const goFn = trimmed.match(/^func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/);
+      if (goFn) {
+        const endLine = findBraceBlockEnd(lines, i);
+        if (/^[A-Z]/.test(goFn[1])) exports.push(goFn[1]);
+        symbols.push({
+          id: `fn:${filePath}:${goFn[1]}:${i + 1}`,
+          kind: 'function',
+          name: goFn[1],
+          file_path: filePath,
+          start_line: i + 1,
+          end_line: endLine,
+          language,
+          signature: `${goFn[1]}(${goFn[2].trim()})`,
+          calls: extractJsCalls(lines, i, endLine),
+          description: `Go function ${goFn[1]} in ${filePath}`,
+          confidence: 'verified',
+        });
+      }
+    } else if (language === 'Rust') {
+      const useMatch = trimmed.match(/^(?:pub\s+)?use\s+([^;]+);/);
+      if (useMatch) {
+        imports.push({ source: useMatch[1].trim(), specifiers: [], line: i + 1 });
+        continue;
+      }
+      const rsType = trimmed.match(/^(?:pub(?:\([^)]+\))?\s+)?(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)/);
+      if (rsType) {
+        const endLine = findBraceBlockEnd(lines, i);
+        if (trimmed.startsWith('pub')) exports.push(rsType[1]);
+        symbols.push({
+          id: `class:${filePath}:${rsType[1]}:${i + 1}`,
+          kind: 'class',
+          name: rsType[1],
+          file_path: filePath,
+          start_line: i + 1,
+          end_line: endLine,
+          language,
+          calls: extractJsCalls(lines, i, endLine),
+          description: `Rust type ${rsType[1]} in ${filePath}`,
+          confidence: 'verified',
+        });
+        continue;
+      }
+      const rsFn = trimmed.match(/^(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)/);
+      if (rsFn) {
+        const endLine = findBraceBlockEnd(lines, i);
+        if (trimmed.startsWith('pub')) exports.push(rsFn[1]);
+        symbols.push({
+          id: `fn:${filePath}:${rsFn[1]}:${i + 1}`,
+          kind: 'function',
+          name: rsFn[1],
+          file_path: filePath,
+          start_line: i + 1,
+          end_line: endLine,
+          language,
+          signature: `${rsFn[1]}(${rsFn[2].trim()})`,
+          calls: extractJsCalls(lines, i, endLine),
+          description: `Rust function ${rsFn[1]} in ${filePath}`,
+          confidence: 'verified',
+        });
+      }
+    } else {
+      const incMatch = trimmed.match(/^#include\s+[<"]([^>"]+)[>"]/) || trimmed.match(/^import\s+([^;]+);/);
+      if (incMatch) {
+        imports.push({ source: incMatch[1].trim(), specifiers: [], line: i + 1 });
+        continue;
+      }
+      const typeMatch = trimmed.match(/^(?:public\s+|private\s+|protected\s+)?(?:abstract\s+|final\s+)?(?:class|interface|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/);
+      if (typeMatch) {
+        const endLine = findBraceBlockEnd(lines, i);
+        exports.push(typeMatch[1]);
+        symbols.push({
+          id: `class:${filePath}:${typeMatch[1]}:${i + 1}`,
+          kind: 'class',
+          name: typeMatch[1],
+          file_path: filePath,
+          start_line: i + 1,
+          end_line: endLine,
+          language,
+          calls: extractJsCalls(lines, i, endLine),
+          description: `${language} type ${typeMatch[1]} in ${filePath}`,
+          confidence: 'verified',
+        });
+        continue;
+      }
+      const fnMatch = trimmed.match(/^(?:public\s+|private\s+|protected\s+|static\s+|inline\s+|virtual\s+)*[A-Za-z_][A-Za-z0-9_<>*&\s[\]]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?:const\s*)?\{/);
+      if (fnMatch && !['if', 'for', 'while', 'switch', 'catch'].includes(fnMatch[1])) {
+        const endLine = findBraceBlockEnd(lines, i);
+        symbols.push({
+          id: `fn:${filePath}:${fnMatch[1]}:${i + 1}`,
+          kind: 'function',
+          name: fnMatch[1],
+          file_path: filePath,
+          start_line: i + 1,
+          end_line: endLine,
+          language,
+          signature: `${fnMatch[1]}(${fnMatch[2].trim()})`,
+          calls: extractJsCalls(lines, i, endLine),
+          description: `${language} function ${fnMatch[1]} in ${filePath}`,
+          confidence: 'verified',
+        });
+      }
+    }
+  }
+
+  return { imports, exports: Array.from(new Set(exports)), symbols };
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -687,33 +977,105 @@ function parseDeploymentFiles(filePath: string, content: string): DeploymentUnit
   return units;
 }
 
-function resolveImportPath(fromFile: string, specifier: string, allPaths: Set<string>): string | undefined {
-  if (!specifier.startsWith('.')) return undefined;
-  const dirParts = fromFile.split('/').slice(0, -1);
-  const specParts = specifier.split('/');
-  const combined = [...dirParts];
-  for (const part of specParts) {
-    if (part === '.' || part === '') continue;
-    if (part === '..') combined.pop();
-    else combined.push(part);
+interface TsAliasConfig {
+  baseUrl?: string;
+  paths: { prefix: string; suffix: string; targets: string[] }[];
+}
+
+function parseTsConfigAliases(fileMap: Map<string, IngestedFile>): TsAliasConfig {
+  const raw = fileMap.get('tsconfig.json')?.content ?? fileMap.get('jsconfig.json')?.content;
+  if (!raw) return { paths: [] };
+  try {
+    const stripped = raw
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:])\/\/.*$/gm, '$1')
+      .replace(/,\s*([}\]])/g, '$1');
+    const parsed = JSON.parse(stripped) as {
+      compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
+    };
+    const baseUrl = parsed.compilerOptions?.baseUrl?.replace(/^\.\//, '').replace(/\/+$/, '');
+    const paths: TsAliasConfig['paths'] = [];
+    for (const [pattern, targets] of Object.entries(parsed.compilerOptions?.paths ?? {})) {
+      if (!Array.isArray(targets)) continue;
+      const starIdx = pattern.indexOf('*');
+      const prefix = starIdx >= 0 ? pattern.slice(0, starIdx) : pattern;
+      const suffix = starIdx >= 0 ? pattern.slice(starIdx + 1) : '';
+      paths.push({
+        prefix,
+        suffix,
+        targets: targets.map((t) => String(t).replace(/^\.\//, '')),
+      });
+    }
+    return { baseUrl, paths };
+  } catch {
+    return { paths: [] };
   }
-  const base = combined.join('/');
+}
+
+function resolveCandidateBase(base: string, allPaths: Set<string>): string | undefined {
+  const cleanBase = base.replace(/^\.\//, '').replace(/\/+$/, '');
   const candidates = [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.js`,
-    `${base}.jsx`,
-    `${base}.mjs`,
-    `${base}.cjs`,
-    `${base}.py`,
-    `${base}/index.ts`,
-    `${base}/index.tsx`,
-    `${base}/index.js`,
-    `${base}/__init__.py`,
+    cleanBase,
+    `${cleanBase}.ts`,
+    `${cleanBase}.tsx`,
+    `${cleanBase}.mts`,
+    `${cleanBase}.cts`,
+    `${cleanBase}.js`,
+    `${cleanBase}.jsx`,
+    `${cleanBase}.mjs`,
+    `${cleanBase}.cjs`,
+    `${cleanBase}.py`,
+    `${cleanBase}.go`,
+    `${cleanBase}.rs`,
+    `${cleanBase}/index.ts`,
+    `${cleanBase}/index.tsx`,
+    `${cleanBase}/index.js`,
+    `${cleanBase}/__init__.py`,
   ];
   for (const c of candidates) {
     if (allPaths.has(c)) return c;
+  }
+  return undefined;
+}
+
+function resolveImportPath(
+  fromFile: string,
+  specifier: string,
+  allPaths: Set<string>,
+  aliasConfig?: TsAliasConfig
+): string | undefined {
+  if (specifier.startsWith('.')) {
+    const dirParts = fromFile.split('/').slice(0, -1);
+    const specParts = specifier.split('/');
+    const combined = [...dirParts];
+    for (const part of specParts) {
+      if (part === '.' || part === '') continue;
+      if (part === '..') combined.pop();
+      else combined.push(part);
+    }
+    return resolveCandidateBase(combined.join('/'), allPaths);
+  }
+
+  if (!aliasConfig) return undefined;
+  const basePrefix = aliasConfig.baseUrl && aliasConfig.baseUrl !== '.' ? `${aliasConfig.baseUrl}/` : '';
+
+  for (const rule of aliasConfig.paths) {
+    if (
+      specifier.startsWith(rule.prefix) &&
+      specifier.endsWith(rule.suffix) &&
+      specifier.length >= rule.prefix.length + rule.suffix.length
+    ) {
+      const wildcard = specifier.slice(rule.prefix.length, specifier.length - rule.suffix.length);
+      for (const target of rule.targets) {
+        const substituted = target.includes('*') ? target.replace('*', wildcard) : target;
+        const resolved = resolveCandidateBase(`${basePrefix}${substituted}`, allPaths);
+        if (resolved) return resolved;
+      }
+    }
+  }
+
+  if (aliasConfig.baseUrl) {
+    return resolveCandidateBase(`${basePrefix}${specifier}`, allPaths);
   }
   return undefined;
 }
@@ -865,6 +1227,7 @@ export function analyzeRepositoryFiles(
 ): AnalysisResult {
   const allPathSet = new Set(files.map((f) => f.path));
   const fileMap = new Map(files.map((f) => [f.path, f]));
+  const aliasConfig = parseTsConfigAliases(fileMap);
 
   const frameworks = new Set<string>();
   const packageManagers = new Set<string>();
@@ -1031,7 +1394,7 @@ export function analyzeRepositoryFiles(
       const parsed = parseTsOrJsFile(f.path, f.content, lang);
       imports = parsed.imports.map((imp) => ({
         ...imp,
-        resolvedPath: resolveImportPath(f.path, imp.source, allPathSet),
+        resolvedPath: resolveImportPath(f.path, imp.source, allPathSet, aliasConfig),
       }));
       exports = parsed.exports;
       fileSymbols = parsed.symbols;
@@ -1073,6 +1436,14 @@ export function analyzeRepositoryFiles(
           role: 'entry_point',
         });
       }
+    } else if (lang === 'Go' || lang === 'Rust' || lang === 'Java' || lang === 'C++' || lang === 'C' || lang === 'C/C++') {
+      const parsed = parseBraceLanguageFile(f.path, f.content, lang);
+      imports = parsed.imports.map((imp) => ({
+        ...imp,
+        resolvedPath: resolveImportPath(f.path, imp.source, allPathSet, aliasConfig),
+      }));
+      exports = parsed.exports;
+      fileSymbols = parsed.symbols;
     } else if (lang === 'Shell' || lang === 'PowerShell') {
       fileSymbols = parseShellFunctions(f.path, f.content, lang);
     }
@@ -1169,11 +1540,15 @@ export function analyzeRepositoryFiles(
     coverageNotes.push('No Dockerfile or Docker Compose manifests were found in this repository.');
   }
 
+  const filesMetaList = filesMeta;
+  const traceIndex = buildTraceIndex(filesMetaList, fileContents, allSymbols);
+
   return {
-    filesMeta,
+    filesMeta: filesMetaList,
     fileContents,
-    fileTree: buildFileTree(filesMeta),
+    fileTree: buildFileTree(filesMetaList),
     symbols: allSymbols,
+    traceIndex,
     languages,
     frameworks: Array.from(frameworks),
     packageManagers: Array.from(packageManagers),
@@ -1185,4 +1560,97 @@ export function analyzeRepositoryFiles(
     readmeSummary,
     coverageNotes,
   };
+}
+
+export function buildTraceIndex(
+  filesMeta: AnalyzedFileMeta[],
+  fileContents: Record<string, string>,
+  symbols: ExtractedSymbol[]
+): Record<string, TraceMatch[]> {
+  const index = new Map<string, TraceMatch[]>();
+  const addEntry = (rawKey: string, entry: TraceMatch) => {
+    const key = rawKey.trim().toLowerCase();
+    if (key.length < 2) return;
+    let bucket = index.get(key);
+    if (!bucket) {
+      bucket = [];
+      index.set(key, bucket);
+    }
+    const duplicate = bucket.some(
+      (b) => b.file_path === entry.file_path && b.start_line === entry.start_line
+    );
+    if (!duplicate && bucket.length < 16) {
+      bucket.push(entry);
+    }
+  };
+
+  for (const sym of symbols) {
+    const entry: TraceMatch = {
+      file_path: sym.file_path,
+      start_line: sym.start_line,
+      end_line: sym.end_line,
+      symbol_id: sym.id,
+      rank: 1,
+    };
+    addEntry(sym.name, entry);
+    if (sym.name.includes('.')) {
+      addEntry(sym.name.split('.').pop()!, entry);
+    }
+  }
+
+  const declRe = /\b(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|const|let|var|type|interface|class|enum|def|func|struct|fn|app\.(?:get|post|put|delete))\s+([A-Za-z_$][A-Za-z0-9_$-]{1,})/;
+  const isImportLine = (line: string) => /^\s*(?:import|from|require\s*\()/.test(line);
+
+  for (const meta of filesMeta) {
+    if (meta.role === 'asset') continue;
+    const stem = meta.name.replace(/\.[^.]+$/, '');
+    if (stem.length >= 2) {
+      addEntry(stem, {
+        file_path: meta.path,
+        start_line: 1,
+        end_line: Math.min(30, meta.lineCount || 30),
+        rank: 4,
+      });
+    }
+
+    const text = fileContents[meta.path];
+    if (!text) continue;
+    const lines = text.split('\n');
+    const seenInFile = new Set<string>();
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line) continue;
+      const declMatch = line.match(declRe);
+      if (declMatch?.[1]) {
+        const key = declMatch[1].toLowerCase();
+        seenInFile.add(key);
+        addEntry(key, {
+          file_path: meta.path,
+          start_line: i + 1,
+          end_line: Math.min(lines.length, i + 15),
+          rank: 2,
+        });
+      }
+      const importLine = isImportLine(line);
+      const idMatches = line.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]{2,})\b/g);
+      for (const m of idMatches) {
+        const key = m[1].toLowerCase();
+        if (seenInFile.has(key)) continue;
+        seenInFile.add(key);
+        addEntry(key, {
+          file_path: meta.path,
+          start_line: i + 1,
+          end_line: i + 1,
+          rank: importLine ? 5 : 3,
+        });
+      }
+    }
+  }
+
+  const out: Record<string, TraceMatch[]> = Object.create(null);
+  for (const [key, list] of index.entries()) {
+    list.sort((a, b) => a.rank - b.rank || a.start_line - b.start_line);
+    out[key] = list;
+  }
+  return out;
 }

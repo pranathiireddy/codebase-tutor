@@ -404,6 +404,7 @@ export function DiagramExplorerPanel({
   const [showGraphHelp, setShowGraphHelp] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [drilldownModule, setDrilldownModule] = useState<{ id: string; label: string } | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -514,6 +515,10 @@ export function DiagramExplorerPanel({
   };
 
   useEffect(() => {
+    setDrilldownModule(null);
+  }, [repositoryId, activeDiagramType]);
+
+  useEffect(() => {
     let cancelled = false;
     async function loadDiagram() {
       setLoading(true);
@@ -524,7 +529,11 @@ export function DiagramExplorerPanel({
       setExpandedNodeDetails(null);
       setActiveScenarioIdx(0);
       try {
-        const res = await apiFetch(`/api/repositories/${encodeURIComponent(repositoryId)}/diagrams/${activeDiagramType}`);
+        const endpoint =
+          drilldownModule && activeDiagramType === 'system_architecture'
+            ? `/api/repositories/${encodeURIComponent(repositoryId)}/diagrams/system_architecture/modules/${encodeURIComponent(drilldownModule.id)}`
+            : `/api/repositories/${encodeURIComponent(repositoryId)}/diagrams/${activeDiagramType}`;
+        const res = await apiFetch(endpoint);
         const json = await safeJson<{ diagram?: DiagramPayload; error?: string }>(res);
         if (!res.ok || !json.diagram) {
           throw new Error(json.error || 'Failed to load diagram.');
@@ -544,7 +553,7 @@ export function DiagramExplorerPanel({
     return () => {
       cancelled = true;
     };
-  }, [repositoryId, activeDiagramType]);
+  }, [repositoryId, activeDiagramType, drilldownModule]);
 
   useEffect(() => {
     if (!diagram) return;
@@ -964,7 +973,31 @@ export function DiagramExplorerPanel({
       {/* Main Diagram Area + Inspector Drawer */}
       <div className="relative flex flex-1 min-h-0">
         {/* Visual Layer */}
-        <div className="flex-1 min-w-0 h-full overflow-hidden">
+        <div className="flex flex-col flex-1 min-w-0 h-full overflow-hidden">
+          {drilldownModule && activeDiagramType === 'system_architecture' && (
+            <div className="flex items-center justify-between gap-2 border-b border-[#232832] bg-[#0D1015] px-4 py-1.5 text-xs shrink-0">
+              <div className="flex items-center gap-1.5 text-[#9CA3AF]">
+                <button
+                  type="button"
+                  onClick={() => setDrilldownModule(null)}
+                  className="text-sky-400 hover:text-sky-300 font-medium cursor-pointer"
+                >
+                  System Architecture
+                </button>
+                <span>/</span>
+                <span className="font-semibold text-[#F3F4F6]">{drilldownModule.label}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrilldownModule(null)}
+                className="flex items-center gap-1 rounded border border-[#232832] px-2 py-0.5 text-[11px] text-[#D1D5DB] hover:border-sky-500/50 cursor-pointer"
+              >
+                <ChevronLeft className="h-3 w-3" />
+                <span>Back to Overview</span>
+              </button>
+            </div>
+          )}
+          <div className="flex-1 min-h-0 overflow-hidden">
           {loading ? (
             <div className="flex h-full items-center justify-center text-xs text-[#9CA3AF]">
               Generating {activeDiagramType.replace(/_/g, ' ')} view from repository knowledge graph...
@@ -1107,6 +1140,7 @@ export function DiagramExplorerPanel({
               {showMinimap && <MiniMap nodeColor="#B6D7E6" maskColor="rgba(244, 247, 249, 0.75)" />}
             </ReactFlow>
           )}
+          </div>
         </div>
 
         {/* Explanation & Code Layer Inspector Drawer */}
@@ -1214,6 +1248,20 @@ export function DiagramExplorerPanel({
 
                 {/* Primary Actions */}
                 <div className="flex flex-col gap-2">
+                  {selectedNode.category === 'module' &&
+                    activeDiagramType === 'system_architecture' &&
+                    !drilldownModule && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDrilldownModule({ id: selectedNode.graphNodeId, label: selectedNode.label })
+                        }
+                        className="flex items-center justify-center gap-1.5 rounded-md border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 transition-colors cursor-pointer"
+                      >
+                        <GitBranch className="h-3.5 w-3.5" />
+                        <span>Expand Module Internals</span>
+                      </button>
+                    )}
                   {selectedNode.file_path && (
                     <button
                       type="button"

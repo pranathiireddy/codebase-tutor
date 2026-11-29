@@ -1,13 +1,14 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { AppProvider } from './context/AppContext';
 import { useApp } from './context/AppContext';
 import { LandingPage } from './pages/LandingPage';
-import { WorkspacePage } from './pages/WorkspacePage';
 import { LoginPage, SignupPage } from './pages/AuthPages';
-import { DocsPage } from './pages/DocsPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { setUnauthorizedHandler } from './utils/api';
+
+const WorkspacePage = lazy(() => import('./pages/WorkspacePage').then((m) => ({ default: m.WorkspacePage })));
+const DocsPage = lazy(() => import('./pages/DocsPage').then((m) => ({ default: m.DocsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 const FEATURED_DEMO_ID = 'dietrichgebert__ponytail';
 
@@ -55,16 +56,18 @@ export default function App() {
     <AppProvider>
       <BrowserRouter>
         <AuthRedirectHandler />
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/signup" element={<SignupPage />} />
-          <Route path="/workspace" element={<WorkspaceRoute />} />
-          <Route path="/workspace/:repositoryId" element={<WorkspaceRoute />} />
-          <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-          <Route path="/docs" element={<DocsPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={<AuthLoading />}>
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/signup" element={<SignupPage />} />
+            <Route path="/workspace" element={<WorkspaceRoute />} />
+            <Route path="/workspace/:repositoryId" element={<WorkspaceRoute />} />
+            <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+            <Route path="/docs" element={<DocsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AppProvider>
   );
