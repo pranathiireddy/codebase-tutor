@@ -250,14 +250,25 @@ export function createApp(): express.Express {
     return Object.assign(new Error(message), { status });
   }
 
-  function getUserKey(userId: string, provider: UserApiKeyProvider): string | undefined {
-    const record = getUserApiKey(userId, provider);
-    if (!record) return undefined;
+  function decryptStoredUserKey(record: NonNullable<ReturnType<typeof getUserApiKey>>): string {
     if (!config.encryptionConfigured) {
       throw createHttpError(503, 'Credential encryption is not configured on the server (set APP_ENCRYPTION_KEY).');
     }
+    try {
+      return decryptUserApiKey(record);
+    } catch {
+      throw createHttpError(
+        422,
+        'Your saved credential could not be decrypted with the current APP_ENCRYPTION_KEY. Re-save it in Settings.'
+      );
+    }
+  }
+
+  function getUserKey(userId: string, provider: UserApiKeyProvider): string | undefined {
+    const record = getUserApiKey(userId, provider);
+    if (!record) return undefined;
     markUserApiKeyUsed(userId, provider, Date.now());
-    return decryptUserApiKey(record);
+    return decryptStoredUserKey(record);
   }
 
   const githubStartLimiter = rateLimit({
@@ -1656,11 +1667,7 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
   }
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
-  if (userGeminiKey && !config.encryptionConfigured) {
-    res.status(503).json({ error: 'Credential encryption is not configured on the server (set APP_ENCRYPTION_KEY).' });
-    return;
-  }
-  const apiKeyOverride = userGeminiKey ? decryptUserApiKey(userGeminiKey) : undefined;
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
   if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
     res.status(429).json({ error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.' });
@@ -1723,7 +1730,10 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
   } catch (err) {
     refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
     const message = err instanceof Error ? err.message : 'Failed to generate explanation.';
-    const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
     res.status(status).json({ error: message });
   }
 });
@@ -1737,11 +1747,7 @@ app.post('/api/tts', requireAuth, async (req: Request, res: Response) => {
   }
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
-  if (userGeminiKey && !config.encryptionConfigured) {
-    res.status(503).json({ error: 'Credential encryption is not configured on the server (set APP_ENCRYPTION_KEY).' });
-    return;
-  }
-  const apiKeyOverride = userGeminiKey ? decryptUserApiKey(userGeminiKey) : undefined;
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
     res.status(429).json({ error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.' });
     return;
@@ -1753,7 +1759,10 @@ app.post('/api/tts', requireAuth, async (req: Request, res: Response) => {
   } catch (err) {
     refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
     const message = err instanceof Error ? err.message : 'Failed to synthesize speech.';
-    const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
     res.status(status).json({ error: message });
   }
 });

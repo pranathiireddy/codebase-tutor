@@ -26,6 +26,9 @@ beforeAll(async () => {
   process.env.GITHUB_OAUTH_CLIENT_ID = 'oauth-client-id-for-tests';
   process.env.GITHUB_OAUTH_CLIENT_SECRET = 'oauth-client-secret-for-tests';
   process.env.GITHUB_REDIRECT_URI = 'http://localhost:3000/api/auth/github/callback';
+  process.env.GOOGLE_OAUTH_CLIENT_ID = 'google-client-id-for-tests';
+  process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'google-client-secret-for-tests';
+  process.env.GOOGLE_REDIRECT_URI = 'http://localhost:3000/api/auth/google/callback';
   process.env.GITHUB_APP_ID = '123456';
   process.env.GITHUB_APP_SLUG = 'codebase-tutor-test';
   process.env.GITHUB_APP_PRIVATE_KEY = appPrivateKey;
@@ -1032,5 +1035,253 @@ describe('GitHub App private access', () => {
     expect(JSON.stringify(revoked.body)).not.toContain(appAccessToken);
     expect(database.getGithubAppInstallation(user.id, '99001')).toBeUndefined();
     expect(api.isDone()).toBe(true);
+  });
+});
+
+describe('Google OAuth sign-in, linking, and provider isolation', () => {
+  function mockGoogleIdentity(options: {
+    sub: string;
+    email: string;
+    name?: string;
+    accessToken?: string;
+    emailVerified?: boolean;
+  }) {
+    const accessToken = options.accessToken ?? `ya29.test-access-${options.sub}`;
+    const tokenScope = nock('https://oauth2.googleapis.com')
+      .post('/token')
+      .reply(200, { access_token: accessToken, token_type: 'Bearer' });
+    const profileScope = nock('https://openidconnect.googleapis.com')
+      .get('/v1/userinfo')
+      .matchHeader('authorization', `Bearer ${accessToken}`)
+      .reply(200, {
+        sub: options.sub,
+        email: options.email,
+        email_verified: options.emailVerified ?? true,
+        name: options.name ?? 'Google Student',
+        picture: `https://lh3.googleusercontent.com/a/${options.sub}`,
+      });
+    return { accessToken, scopes: [tokenScope, profileScope] };
+  }
+
+  it('creates an account on Google login, isolates OAuth states per provider, and allows disconnecting one of two linked providers', async () => {
+    const cfg = await request(app).get('/api/auth/google/config');
+    expect(cfg.status).toBe(200);
+    expect(cfg.body).toEqual({ enabled: true });
+
+    const agent = request.agent(app);
+    const startRes = await agent
+      .get('/api/auth/google/start?redirect_after=%2Fworkspace')
+      .set('Origin', origin);
+    expect(startRes.status).toBe(302);
+    const authUrl = new URL(startRes.headers.location as string);
+    expect(authUrl.origin).toBe('https://accounts.google.com');
+    const googleState = authUrl.searchParams.get('state') as string;
+    expect(googleState).toBeTruthy();
+
+    // Cross-provider replay on GitHub callback must fail
+    const crossReplay = await agent
+      .get('/api/auth/github/callback')
+      .query({ state: googleState, code: 'bad' });
+    expect(crossReplay.status).toBe(302);
+    expect(crossReplay.headers.location).toContain('github_error=expired_attempt');
+
+    const googleMock = mockGoogleIdentity({
+      sub: 'google-sub-9001',
+      email: 'google-student@example.com',
+    });
+    const cbRes = await agent
+      .get('/api/auth/google/callback')
+      .query({ state: googleState, code: 'google-auth-code' });
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.location).toBe('/workspace');
+    expect(googleMock.scopes.every((s) => s.isDone())).toBe(true);
+
+    const created = database.findOAuthAccount('google-sub-9001', 'google');
+    expect(created?.user.email).toBe('google-student@example.com');
+    expect(created?.user.passwordHash).toBeNull();
+
+    // Cannot disconnect the only sign-in method without a password
+    const blockedDisconnect = await postWithCsrf(agent, '/api/auth/google/disconnect');
+    expect(blockedDisconnect.status).toBe(409);
+
+    // Link a GitHub account to the same user; now disconnecting Google succeeds without a password
+    const ghLinkState = await startGitHubOAuth(agent, '/settings', 'link');
+    const ghMock = mockGitHubIdentity({
+      providerUserId: 90012,
+      login: 'dual-linked-student',
+      email: 'google-student@example.com',
+    });
+    const ghLinkCb = await completeGitHubOAuth(agent, ghLinkState, 'gh-link-code');
+    expect(ghLinkCb.status).toBe(302);
+    expect(ghLinkCb.headers.location).toContain('github=connected');
+    expect(ghMock.scopes.every((s) => s.isDone())).toBe(true);
+
+    const settingsRes = await agent.get('/api/settings/github');
+    expect(settingsRes.status).toBe(200);
+    expect(settingsRes.body.googleOAuthConfigured).toBe(true);
+    expect(settingsRes.body.googleAccount).toEqual({
+      email: 'google-student@example.com',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/google-sub-9001',
+    });
+    expect(settingsRes.body.canDisconnectOAuth).toBe(true);
+
+    const okDisconnect = await postWithCsrf(agent, '/api/auth/google/disconnect');
+    expect(okDisconnect.status).toBe(200);
+    expect(database.findOAuthAccount('google-sub-9001', 'google')).toBeUndefined();
+    expect(database.findOAuthAccount('90012', 'github')).toBeDefined();
+  });
+
+  it('refuses Google sign-in when email_verified is false', async () => {
+    const agent = request.agent(app);
+    const startRes = await agent.get('/api/auth/google/start').set('Origin', origin);
+    const googleState = new URL(startRes.headers.location as string).searchParams.get('state') as string;
+
+    const googleMock = mockGoogleIdentity({
+      sub: 'google-sub-unverified',
+      email: 'unverified-google@example.com',
+      emailVerified: false,
+    });
+    const cbRes = await agent
+      .get('/api/auth/google/callback')
+      .query({ state: googleState, code: 'google-unverified-code' });
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.location).toContain('google_error=unverified_email');
+    expect(database.findOAuthAccount('google-sub-unverified', 'google')).toBeUndefined();
+    expect(googleMock.scopes.every((s) => s.isDone())).toBe(true);
+  });
+});
+
+describe('reliability and parser safety fixes', () => {
+  it('handles regex metacharacters in workflow and compose YAML keys without crashing', async () => {
+    const { analyzeRepositoryFiles } = await import('../server/analyzer.ts');
+    const result = analyzeRepositoryFiles(
+      [
+        {
+          path: '.github/workflows/ci.yml',
+          size: 120,
+          isBinary: false,
+          content: [
+            'name: CI',
+            'on: push',
+            'jobs:',
+            '  "build[node+ts]":',
+            '    runs-on: ubuntu-latest',
+            '    steps:',
+            '      - run: npm test',
+          ].join('\n'),
+        },
+        {
+          path: 'docker-compose.yml',
+          size: 100,
+          isBinary: false,
+          content: [
+            'services:',
+            '  "api(v1)+db":',
+            '    image: postgres:16',
+          ].join('\n'),
+        },
+      ],
+      'demo',
+      'demo repo',
+      false
+    );
+
+    expect(result.workflowJobs).toHaveLength(1);
+    expect(result.workflowJobs[0].jobId).toBe('build[node+ts]');
+    expect(result.deploymentUnits).toHaveLength(1);
+    expect(result.deploymentUnits[0].name).toBe('api(v1)+db');
+  });
+
+  it('rejects oversized gzip payloads safely without OOM', async () => {
+    const zlib = await import('node:zlib');
+    const { downloadAndExtractGitHubRepo } = await import('../server/github.ts');
+    // Create a highly compressible buffer exceeding MAX_DECOMPRESSED_BYTES (150 MB of zeros compresses to < 200 KB)
+    const hugeZeroTar = Buffer.alloc(160 * 1024 * 1024, 0);
+    const gz = zlib.gzipSync(hugeZeroTar);
+
+    nock('https://codeload.github.com')
+      .get('/test-owner/huge-repo/tar.gz/deadbeef')
+      .reply(200, gz, { 'Content-Type': 'application/gzip' });
+
+    await expect(
+      downloadAndExtractGitHubRepo({
+        owner: 'test-owner',
+        name: 'huge-repo',
+        fullName: 'test-owner/huge-repo',
+        url: 'https://github.com/test-owner/huge-repo',
+        description: '',
+        defaultBranch: 'main',
+        commitSha: 'deadbeef',
+        stars: 0,
+        isPrivate: false,
+        sizeKb: 10,
+      })
+    ).rejects.toThrow(/safety limit/i);
+  });
+
+  it('does not persist orphan user chat messages when Gemini fails', async () => {
+    const user = await insertTestUser('chat-failure-cleanup@example.com');
+    const agent = request.agent(app);
+    expect((await postWithCsrf(agent, '/api/auth/login', {
+      email: user.email,
+      password: user.password,
+    })).status).toBe(200);
+
+    // Seed a quick analyzed repo via tar archive mock
+    const tarHeader = Buffer.alloc(1536, 0);
+    const name = 'owner-repo-abc/README.md';
+    tarHeader.write(name, 0, 'utf8');
+    const content = '# Demo\nHello world\n';
+    tarHeader.write(content.length.toString(8).padStart(11, '0'), 124, 'ascii');
+    tarHeader.write('0', 156, 'ascii');
+    tarHeader.write(content, 512, 'utf8');
+    const zlib = await import('node:zlib');
+    const gz = zlib.gzipSync(tarHeader);
+
+    nock('https://api.github.com')
+      .get('/repos/chat-owner/chat-repo/installation')
+      .reply(404)
+      .get('/repos/chat-owner/chat-repo')
+      .reply(200, { description: 'Demo', default_branch: 'main', stargazers_count: 1, private: false, size: 1 })
+      .get('/repos/chat-owner/chat-repo/commits/main')
+      .reply(200, { sha: 'abc1234' });
+    nock('https://codeload.github.com')
+      .get('/chat-owner/chat-repo/tar.gz/abc1234')
+      .reply(200, gz);
+
+    const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/chat-owner/chat-repo',
+    });
+    expect(analyzeRes.status).toBe(200);
+    const repoId = analyzeRes.body.repository.id as string;
+
+    // Wait briefly for in-memory analysis to become ready
+    for (let i = 0; i < 20; i += 1) {
+      const check = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
+      if (check.body.repository?.stage === 'ready') break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    const chatRes = await postWithCsrf(agent, '/api/chats', {
+      repositoryId: repoId,
+      title: 'Failure test chat',
+    });
+    expect(chatRes.status).toBe(201);
+    const chatId = chatRes.body.chat.id as string;
+
+    // Without a Gemini key (ALLOW_SERVER_KEY=false), posting a message fails with 503 and must NOT save an orphan message
+    const failedMsg = await postWithCsrf(agent, `/api/chats/${encodeURIComponent(chatId)}/messages`, {
+      question: 'Explain README.md',
+      context: {},
+    });
+    expect(failedMsg.status).toBe(503);
+    expect(database.getChatMessages(user.id, chatId, 50).messages).toHaveLength(0);
+
+    // Clearing cache also evicts the in-memory repository record for this user
+    const clearedRes = await postWithCsrf(agent, '/api/cache/clear');
+    expect(clearedRes.status).toBe(200);
+    expect(clearedRes.body.cleared).toBeGreaterThanOrEqual(1);
+    const afterClear = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
+    expect(afterClear.status).toBe(404);
   });
 });

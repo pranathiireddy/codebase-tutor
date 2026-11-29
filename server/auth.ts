@@ -30,7 +30,7 @@ const ARGON2_OPTIONS = {
 const COOKIE_OPTIONS = {
   path: '/',
   sameSite: 'lax' as const,
-  secure: config.nodeEnv === 'production',
+  secure: config.cookieSecure,
 };
 
 const COMMON_PASSWORDS = new Set([
