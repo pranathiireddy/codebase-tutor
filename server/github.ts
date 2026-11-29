@@ -29,6 +29,7 @@ export interface IngestedFile {
 }
 
 const MAX_ARCHIVE_BYTES = config.maxArchiveBytes;
+const MAX_DECOMPRESSED_BYTES = Math.max(MAX_ARCHIVE_BYTES * 6, 128 * 1024 * 1024);
 const MAX_FILES = config.maxRepositoryFiles;
 const MAX_TEXT_FILE_BYTES = config.maxTextFileBytes;
 
@@ -320,7 +321,13 @@ function parseTarBuffer(tarBuf: Buffer): { files: IngestedFile[]; skippedBinaryC
 
     const rawName = readTarString(header, 0, 100);
     const sizeOctal = readTarString(header, 124, 12).trim();
-    const size = parseInt(sizeOctal || '0', 8) || 0;
+    if (!/^[0-7]*$/.test(sizeOctal)) {
+      break;
+    }
+    const size = parseInt(sizeOctal || '0', 8);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      break;
+    }
     const typeFlag = String.fromCharCode(header[156] || 48);
     const prefix = readTarString(header, 345, 155);
 
@@ -350,6 +357,7 @@ function parseTarBuffer(tarBuf: Buffer): { files: IngestedFile[]; skippedBinaryC
       if (relPath && !shouldIgnorePath(relPath)) {
         if (files.length >= MAX_FILES) {
           truncatedByLimit = true;
+          break;
         } else if (isBinaryExtension(relPath)) {
           skippedBinaryCount++;
           files.push({
@@ -424,6 +432,16 @@ export async function downloadAndExtractGitHubRepo(
   }
 
   const compressed = Buffer.from(arrayBuffer);
-  const tarBuffer = zlib.gunzipSync(compressed);
+  let tarBuffer: Buffer;
+  try {
+    tarBuffer = zlib.gunzipSync(compressed, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new Error(
+        `Extracted repository archive exceeds the ${Math.ceil(MAX_DECOMPRESSED_BYTES / (1024 * 1024))} MB safety limit.`
+      );
+    }
+    throw error;
+  }
   return parseTarBuffer(tarBuffer);
 }

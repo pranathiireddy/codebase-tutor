@@ -12,6 +12,7 @@ import {
 export const SESSION_COOKIE_NAME = 'codebase_tutor_session';
 export const CSRF_COOKIE_NAME = 'codebase_tutor_csrf';
 export const GITHUB_OAUTH_STATE_COOKIE_NAME = 'codebase_tutor_github_oauth_state';
+export const GOOGLE_OAUTH_STATE_COOKIE_NAME = 'codebase_tutor_google_oauth_state';
 export const GITHUB_APP_STATE_COOKIE_NAME = 'codebase_tutor_github_app_state';
 export const GITHUB_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 export const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
@@ -200,28 +201,40 @@ export function clearSessionCookie(res: Response): void {
   res.clearCookie(SESSION_COOKIE_NAME, { ...COOKIE_OPTIONS, httpOnly: true });
 }
 
-export function setGitHubOAuthStateCookie(res: Response, state: string): void {
-  res.cookie(GITHUB_OAUTH_STATE_COOKIE_NAME, state, {
+function setShortLivedHttpOnlyCookie(res: Response, name: string, value: string, maxAge: number): void {
+  res.cookie(name, value, {
     ...COOKIE_OPTIONS,
     httpOnly: true,
-    maxAge: GITHUB_OAUTH_STATE_TTL_MS,
+    maxAge,
   });
+}
+
+function clearHttpOnlyCookie(res: Response, name: string): void {
+  res.clearCookie(name, { ...COOKIE_OPTIONS, httpOnly: true });
+}
+
+export function setGitHubOAuthStateCookie(res: Response, state: string): void {
+  setShortLivedHttpOnlyCookie(res, GITHUB_OAUTH_STATE_COOKIE_NAME, state, GITHUB_OAUTH_STATE_TTL_MS);
 }
 
 export function clearGitHubOAuthStateCookie(res: Response): void {
-  res.clearCookie(GITHUB_OAUTH_STATE_COOKIE_NAME, { ...COOKIE_OPTIONS, httpOnly: true });
+  clearHttpOnlyCookie(res, GITHUB_OAUTH_STATE_COOKIE_NAME);
+}
+
+export function setGoogleOAuthStateCookie(res: Response, state: string): void {
+  setShortLivedHttpOnlyCookie(res, GOOGLE_OAUTH_STATE_COOKIE_NAME, state, GITHUB_OAUTH_STATE_TTL_MS);
+}
+
+export function clearGoogleOAuthStateCookie(res: Response): void {
+  clearHttpOnlyCookie(res, GOOGLE_OAUTH_STATE_COOKIE_NAME);
 }
 
 export function setGitHubAppStateCookie(res: Response, state: string): void {
-  res.cookie(GITHUB_APP_STATE_COOKIE_NAME, state, {
-    ...COOKIE_OPTIONS,
-    httpOnly: true,
-    maxAge: GITHUB_OAUTH_STATE_TTL_MS,
-  });
+  setShortLivedHttpOnlyCookie(res, GITHUB_APP_STATE_COOKIE_NAME, state, GITHUB_OAUTH_STATE_TTL_MS);
 }
 
 export function clearGitHubAppStateCookie(res: Response): void {
-  res.clearCookie(GITHUB_APP_STATE_COOKIE_NAME, { ...COOKIE_OPTIONS, httpOnly: true });
+  clearHttpOnlyCookie(res, GITHUB_APP_STATE_COOKIE_NAME);
 }
 
 export function currentSessionIdHash(req: Request): string | undefined {

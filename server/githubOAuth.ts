@@ -9,11 +9,11 @@ export type GitHubOAuthErrorCode =
   | 'invalid_profile';
 
 export class GitHubOAuthError extends Error {
-  constructor(
-    readonly code: GitHubOAuthErrorCode,
-    message: string
-  ) {
+  readonly code: GitHubOAuthErrorCode;
+
+  constructor(code: GitHubOAuthErrorCode, message: string) {
     super(message);
+    this.code = code;
     this.name = 'GitHubOAuthError';
   }
 }

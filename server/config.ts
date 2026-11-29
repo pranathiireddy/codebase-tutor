@@ -45,6 +45,13 @@ const configSchema = z.object({
   GITHUB_OAUTH_CLIENT_ID: optionalTrimmedString,
   GITHUB_OAUTH_CLIENT_SECRET: optionalTrimmedString,
   GITHUB_REDIRECT_URI: optionalTrimmedString,
+  GOOGLE_OAUTH_CLIENT_ID: optionalTrimmedString,
+  GOOGLE_OAUTH_CLIENT_SECRET: optionalTrimmedString,
+  GOOGLE_REDIRECT_URI: optionalTrimmedString,
+  TRUST_PROXY: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined),
+    z.string().optional()
+  ),
   GITHUB_APP_ID: optionalTrimmedString,
   GITHUB_APP_SLUG: optionalTrimmedString,
   GITHUB_APP_PRIVATE_KEY: z.preprocess(
@@ -101,6 +108,7 @@ function validateConfiguredUri(name: string, value: string | undefined): void {
 }
 
 validateConfiguredUri('GITHUB_REDIRECT_URI', env.GITHUB_REDIRECT_URI);
+validateConfiguredUri('GOOGLE_REDIRECT_URI', env.GOOGLE_REDIRECT_URI);
 validateConfiguredUri('GITHUB_APP_SETUP_URI', env.GITHUB_APP_SETUP_URI);
 
 if (env.GITHUB_REDIRECT_URI) {
@@ -112,6 +120,18 @@ if (env.GITHUB_REDIRECT_URI) {
   ) {
     throw new Error(
       'Invalid environment configuration: GITHUB_REDIRECT_URI must exactly target /api/auth/github/callback without query or fragment.'
+    );
+  }
+}
+if (env.GOOGLE_REDIRECT_URI) {
+  const redirectUri = new URL(env.GOOGLE_REDIRECT_URI);
+  if (
+    redirectUri.pathname !== '/api/auth/google/callback' ||
+    redirectUri.search ||
+    redirectUri.hash
+  ) {
+    throw new Error(
+      'Invalid environment configuration: GOOGLE_REDIRECT_URI must exactly target /api/auth/google/callback without query or fragment.'
     );
   }
 }
@@ -128,10 +148,26 @@ if (env.GITHUB_APP_SETUP_URI) {
   }
 }
 
+function parseTrustProxy(raw?: string): boolean | number | string {
+  if (!raw || raw === 'false') return false;
+  if (raw === 'true') {
+    throw new Error('Invalid environment configuration: TRUST_PROXY cannot be "true"; use a hop count (e.g. 1) or "loopback".');
+  }
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw;
+}
+
+const trustProxy = parseTrustProxy(env.TRUST_PROXY);
 const githubOAuthConfigured = Boolean(
   env.GITHUB_OAUTH_CLIENT_ID &&
     env.GITHUB_OAUTH_CLIENT_SECRET &&
     env.GITHUB_REDIRECT_URI &&
+    env.APP_ENCRYPTION_KEY
+);
+const googleOAuthConfigured = Boolean(
+  env.GOOGLE_OAUTH_CLIENT_ID &&
+    env.GOOGLE_OAUTH_CLIENT_SECRET &&
+    env.GOOGLE_REDIRECT_URI &&
     env.APP_ENCRYPTION_KEY
 );
 const githubAppConfigured = Boolean(
@@ -145,6 +181,7 @@ const githubAppConfigured = Boolean(
 export const config = Object.freeze({
   nodeEnv: env.NODE_ENV,
   port: env.PORT,
+  trustProxy,
   jsonBodyLimitBytes: env.JSON_BODY_LIMIT_BYTES,
   chatHistoryMaxMessages: env.CHAT_HISTORY_MAX_MESSAGES,
   chatHistoryMaxChars: env.CHAT_HISTORY_MAX_CHARS,
@@ -157,6 +194,7 @@ export const config = Object.freeze({
   allowServerKey: env.ALLOW_SERVER_KEY,
   serverKeyDailyCap: env.SERVER_KEY_DAILY_CAP,
   appEncryptionKey: env.APP_ENCRYPTION_KEY,
+  encryptionConfigured: Boolean(env.APP_ENCRYPTION_KEY),
   databasePath: env.DATABASE_PATH,
   allowedOrigins: Object.freeze(allowedOrigins),
   geminiApiKey: env.GEMINI_API_KEY,
@@ -165,6 +203,10 @@ export const config = Object.freeze({
   githubOAuthClientSecret: env.GITHUB_OAUTH_CLIENT_SECRET,
   githubRedirectUri: env.GITHUB_REDIRECT_URI,
   githubOAuthConfigured,
+  googleOAuthClientId: env.GOOGLE_OAUTH_CLIENT_ID,
+  googleOAuthClientSecret: env.GOOGLE_OAUTH_CLIENT_SECRET,
+  googleRedirectUri: env.GOOGLE_REDIRECT_URI,
+  googleOAuthConfigured,
   githubAppId: env.GITHUB_APP_ID,
   githubAppSlug: env.GITHUB_APP_SLUG,
   githubAppPrivateKey: env.GITHUB_APP_PRIVATE_KEY,

@@ -128,10 +128,15 @@ export async function startRepositoryAnalysis(
   recordStore.set(id, initialRecord);
   ownerByRepositoryId.set(id, isFeaturedDemo ? undefined : options?.userId);
 
-  const jobPromise = (async (): Promise<RepositoryRecord> => {
+  let jobPromise!: Promise<RepositoryRecord>;
+  const isCurrentJob = (): boolean => inFlightJobs.get(id) === jobPromise;
+
+  jobPromise = (async (): Promise<RepositoryRecord> => {
     try {
+      if (!isCurrentJob()) return recordStore.get(id)!;
       updateStage(id, 'fetching', 18, `Fetching metadata for ${parsed.fullName} from GitHub...`);
       const meta = await fetchGitHubRepoMetadata(parsed, options?.githubToken);
+      if (!isCurrentJob()) return recordStore.get(id)!;
       if (meta.isPrivate && options?.userId) {
         privateLastAccessedAt.set(id, Date.now());
       }
@@ -161,15 +166,18 @@ export async function startRepositoryAnalysis(
 
       updateStage(id, 'reading_tree', 38, 'Downloading repository archive and reading file structure...');
       const { files, truncatedByLimit } = await downloadAndExtractGitHubRepo(meta, options?.githubToken);
+      if (!isCurrentJob()) return recordStore.get(id)!;
 
       updateStage(id, 'detecting_stack', 54, `Detecting languages and frameworks across ${files.length} files...`);
       await new Promise((r) => setTimeout(r, 40));
+      if (!isCurrentJob()) return recordStore.get(id)!;
 
       updateStage(id, 'detecting_entrypoints', 66, 'Identifying entry points and extracting functions & classes...');
       const analysis = analyzeRepositoryFiles(files, meta.name, meta.description, truncatedByLimit);
 
       updateStage(id, 'extracting_symbols', 78, `Indexed ${analysis.symbols.length} functions, classes, and routes...`);
       await new Promise((r) => setTimeout(r, 30));
+      if (!isCurrentJob()) return recordStore.get(id)!;
 
       updateStage(id, 'building_graph', 88, 'Building unified repository knowledge graph...');
       const { graph, majorModules, importantFolders, fileToModuleId } = buildKnowledgeGraph(
@@ -225,6 +233,7 @@ export async function startRepositoryAnalysis(
         ownerUserId: isFeaturedDemo ? undefined : options?.userId,
       };
 
+      if (!isCurrentJob()) return recordStore.get(id)!;
       repoStore.set(id, fullData);
       recordStore.set(id, finalRecord);
       ownerByRepositoryId.set(id, fullData.ownerUserId);
@@ -234,11 +243,14 @@ export async function startRepositoryAnalysis(
       }
       return finalRecord;
     } catch (err) {
+      if (!isCurrentJob()) return recordStore.get(id)!;
       const msg = err instanceof Error ? err.message : 'Repository analysis failed unexpectedly.';
       updateStage(id, 'error', 0, msg, { error: msg });
       return recordStore.get(id)!;
     } finally {
-      inFlightJobs.delete(id);
+      if (inFlightJobs.get(id) === jobPromise) {
+        inFlightJobs.delete(id);
+      }
     }
   })();
 
@@ -276,21 +288,35 @@ export function getAnalyzedRepo(id: string, userId?: string): AnalyzedRepoData |
 
 export function clearRepositoryCache(userId: string): number {
   let cleared = 0;
+  for (const [id, owner] of Array.from(ownerByRepositoryId.entries())) {
+    if (owner !== userId || inFlightJobs.has(id)) continue;
+    const hadInMemory = repoStore.delete(id) || recordStore.delete(id);
+    ownerByRepositoryId.delete(id);
+    privateLastAccessedAt.delete(id);
+    if (hadInMemory) cleared++;
+  }
   if (fs.existsSync(CACHE_DIR)) {
+    let diskCleared = 0;
     for (const file of fs.readdirSync(CACHE_DIR)) {
       if (file.endsWith('.json')) {
         const filePath = path.join(CACHE_DIR, file);
         try {
+          if (file.startsWith(`${userId}__`)) {
+            fs.unlinkSync(filePath);
+            diskCleared++;
+            continue;
+          }
           const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as AnalyzedRepoData;
           if (parsed.ownerUserId === userId) {
             fs.unlinkSync(filePath);
-            cleared++;
+            diskCleared++;
           }
         } catch {
           continue;
         }
       }
     }
+    cleared = Math.max(cleared, diskCleared);
   }
   return cleared;
 }

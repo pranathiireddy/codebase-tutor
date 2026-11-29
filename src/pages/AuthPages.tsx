@@ -5,34 +5,51 @@ import { useApp } from '../context/AppContext';
 import { apiFetch, safeJson } from '../utils/api';
 import type { UserProfile } from '../types/codebase';
 
-function GitHubSignInOption({ redirectAfter }: { redirectAfter: '/login' | '/signup' }) {
-  const [enabled, setEnabled] = useState(false);
+function OAuthSignInOptions({ redirectAfter }: { redirectAfter: '/login' | '/signup' }) {
+  const [githubEnabled, setGithubEnabled] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
 
   useEffect(() => {
     let active = true;
-    void apiFetch('/api/auth/github/config')
-      .then(async (res) => {
+    const loadProviderConfig = async (
+      provider: 'github' | 'google',
+      setter: React.Dispatch<React.SetStateAction<boolean>>
+    ) => {
+      try {
+        const res = await apiFetch(`/api/auth/${provider}/config`);
         if (!res.ok) return;
         const data = await safeJson<{ enabled?: boolean }>(res);
-        if (active) setEnabled(data.enabled === true);
-      })
-      .catch(() => {
-        if (active) setEnabled(false);
-      });
+        if (active) setter(data.enabled === true);
+      } catch {
+        if (active) setter(false);
+      }
+    };
+    void loadProviderConfig('github', setGithubEnabled);
+    void loadProviderConfig('google', setGoogleEnabled);
     return () => {
       active = false;
     };
   }, []);
 
-  if (!enabled) return null;
+  if (!githubEnabled && !googleEnabled) return null;
   return (
     <div className="space-y-2 border-t border-[#232832] pt-4">
-      <a
-        href={`/api/auth/github/start?redirect_after=${encodeURIComponent(redirectAfter)}`}
-        className="block w-full rounded-md border border-[#3B414D] px-4 py-2 text-center text-xs font-semibold text-[#E6E9EF] hover:border-sky-500 hover:text-sky-300"
-      >
-        Continue with GitHub
-      </a>
+      {googleEnabled && (
+        <a
+          href={`/api/auth/google/start?redirect_after=${encodeURIComponent(redirectAfter)}`}
+          className="block w-full rounded-md border border-[#3B414D] px-4 py-2 text-center text-xs font-semibold text-[#E6E9EF] hover:border-sky-500 hover:text-sky-300"
+        >
+          Continue with Google
+        </a>
+      )}
+      {githubEnabled && (
+        <a
+          href={`/api/auth/github/start?redirect_after=${encodeURIComponent(redirectAfter)}`}
+          className="block w-full rounded-md border border-[#3B414D] px-4 py-2 text-center text-xs font-semibold text-[#E6E9EF] hover:border-sky-500 hover:text-sky-300"
+        >
+          Continue with GitHub
+        </a>
+      )}
       <p className="text-center text-[11px] text-[#9CA3AF]">
         We only read your name, avatar and verified email
       </p>
@@ -40,24 +57,30 @@ function GitHubSignInOption({ redirectAfter }: { redirectAfter: '/login' | '/sig
   );
 }
 
-function githubErrorMessage(reason: string | null): string | null {
+function oauthErrorMessage(searchParams: URLSearchParams): string | null {
+  const githubReason = searchParams.get('github_error');
+  const googleReason = searchParams.get('google_error');
+  const reason = googleReason ?? githubReason;
   if (!reason) return null;
+  const provider = googleReason ? 'Google' : 'GitHub';
   const messages: Record<string, string> = {
-    access_denied: 'GitHub authorization was denied.',
-    unverified_email: 'Add a primary verified email to your GitHub account, then try again.',
-    existing_email: 'That verified email already has an account. Sign in with your password first, then connect GitHub in Settings.',
-    expired_attempt: 'That GitHub sign-in attempt expired or could not be verified. Please try again.',
-    invalid_code: 'GitHub could not complete sign-in. Please try again.',
-    invalid_profile: 'GitHub returned an incomplete profile. Please try again.',
-    provider_error: 'GitHub could not complete sign-in. Please try again.',
-    pkce_rejected: 'GitHub rejected PKCE for this application. Contact the site administrator.',
+    access_denied: `${provider} authorization was denied.`,
+    unverified_email: `Add a primary verified email to your ${provider} account, then try again.`,
+    existing_email: `That verified email already has an account. Sign in with your password first, then connect ${provider} in Settings.`,
+    expired_attempt: `That ${provider} sign-in attempt expired or could not be verified. Please try again.`,
+    invalid_code: `${provider} could not complete sign-in. Please try again.`,
+    invalid_profile: `${provider} returned an incomplete profile. Please try again.`,
+    provider_error: `${provider} could not complete sign-in. Please try again.`,
+    pkce_rejected: `${provider} rejected PKCE for this application. Contact the site administrator.`,
     github_account_linked: 'That GitHub account is already connected to another account.',
     github_already_linked: 'A different GitHub account is already connected. Disconnect it first.',
-    session_changed: 'Your sign-in session changed. Sign in again before connecting GitHub.',
+    google_account_linked: 'That Google account is already connected to another account.',
+    google_already_linked: 'A different Google account is already connected. Disconnect it first.',
+    session_changed: `Your sign-in session changed. Sign in again before connecting ${provider}.`,
     private_access_denied: 'GitHub App access was not granted.',
     private_install_failed: 'The GitHub App could not be verified. Try again or contact the site administrator.',
   };
-  return messages[reason] ?? 'GitHub could not complete the request. Please try again.';
+  return messages[reason] ?? `${provider} could not complete the request. Please try again.`;
 }
 
 export function LoginPage() {
@@ -104,9 +127,9 @@ export function LoginPage() {
             </p>
           </div>
 
-          {githubErrorMessage(searchParams.get('github_error')) && (
+          {oauthErrorMessage(searchParams) && (
             <div className="rounded border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
-              {githubErrorMessage(searchParams.get('github_error'))}
+              {oauthErrorMessage(searchParams)}
             </div>
           )}
 
@@ -156,7 +179,7 @@ export function LoginPage() {
             </button>
           </form>
 
-          <GitHubSignInOption redirectAfter="/login" />
+          <OAuthSignInOptions redirectAfter="/login" />
 
           <p className="text-center text-xs text-[#9CA3AF]">
             New to Plupus?{' '}
@@ -216,9 +239,9 @@ export function SignupPage() {
             </p>
           </div>
 
-          {githubErrorMessage(searchParams.get('github_error')) && (
+          {oauthErrorMessage(searchParams) && (
             <div className="rounded border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
-              {githubErrorMessage(searchParams.get('github_error'))}
+              {oauthErrorMessage(searchParams)}
             </div>
           )}
 
@@ -301,7 +324,7 @@ export function SignupPage() {
             </button>
           </form>
 
-          <GitHubSignInOption redirectAfter="/signup" />
+          <OAuthSignInOptions redirectAfter="/signup" />
 
           <p className="text-center text-xs text-[#9CA3AF]">
             Already have an account?{' '}

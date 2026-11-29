@@ -46,13 +46,21 @@ export function LandingPage() {
     }
   }, []);
 
+  const hasPendingRepos =
+    repositories.length === 0 ||
+    repositories.some((repo) => repo.stage !== 'ready' && repo.stage !== 'error');
+
   useEffect(() => {
     void fetchRepositories();
+  }, [fetchRepositories]);
+
+  useEffect(() => {
+    if (!hasPendingRepos) return;
     const timer = setInterval(() => {
       void fetchRepositories();
     }, 1800);
     return () => clearInterval(timer);
-  }, [fetchRepositories]);
+  }, [fetchRepositories, hasPendingRepos]);
 
   // Poll active import progress until ready or error
   useEffect(() => {
@@ -189,10 +197,7 @@ export function LandingPage() {
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  if (user) inputRef.current?.focus();
-                  else navigate('/login');
-                }}
+                onClick={() => inputRef.current?.focus()}
                 className="inline-flex items-center gap-2 rounded-md bg-sky-500 px-4 py-2.5 text-sm font-semibold text-[#0B0D10] hover:bg-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Explore a repository</span>
@@ -221,7 +226,7 @@ export function LandingPage() {
               <p className="mt-1 text-xs text-[#9CA3AF]">
                 Static analysis runs safely on the server without executing repository code.{' '}
                 <Link to="/settings" className="text-sky-400 hover:text-sky-300">
-                  {user ? 'Configure GitHub access for private repos' : 'Log in to import repositories'}
+                  Configure GitHub access for private repos
                 </Link>
               </p>
             </div>
@@ -258,15 +263,6 @@ export function LandingPage() {
                 )}
               </button>
             </form>
-
-            {!user && (
-              <p className="text-xs text-[#9CA3AF]">
-                <Link to="/login" className="text-sky-400 hover:text-sky-300">
-                  Log in
-                </Link>{' '}
-                to analyze your own repositories.
-              </p>
-            )}
 
             {submitError && (
               <div className="flex items-start gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">

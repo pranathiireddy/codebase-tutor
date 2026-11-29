@@ -18,6 +18,7 @@ import type { DiagramType } from '../types/codebase';
 import { apiFetch, safeJson } from '../utils/api';
 
 interface ServerKeyStatus {
+  encryptionConfigured?: boolean;
   hasServerGeminiKey: boolean;
   serverGeminiRejected?: boolean;
   hasServerGithubToken: boolean;
@@ -43,9 +44,12 @@ interface SavedApiKey {
 
 interface GitHubSettingsStatus {
   githubOAuthConfigured: boolean;
+  googleOAuthConfigured: boolean;
   githubAppConfigured: boolean;
   passwordSet: boolean;
+  canDisconnectOAuth: boolean;
   githubAccount: { login: string; avatarUrl: string | null } | null;
+  googleAccount: { email: string; avatarUrl: string | null } | null;
   installations: Array<{ installationId: string; accountLogin: string }>;
 }
 
@@ -176,21 +180,28 @@ export function SettingsPage() {
   useEffect(() => {
     if (searchParams.get('github') === 'connected') {
       setGithubActionNotice('GitHub sign-in is connected.');
+    } else if (searchParams.get('google') === 'connected') {
+      setGithubActionNotice('Google sign-in is connected.');
     } else if (searchParams.get('private_access') === 'connected') {
       setGithubActionNotice('Read-only private repository access is connected.');
     }
-    const error = searchParams.get('github_error');
+    const githubError = searchParams.get('github_error');
+    const googleError = searchParams.get('google_error');
+    const error = googleError ?? githubError;
     if (error) {
+      const provider = googleError ? 'Google' : 'GitHub';
       const messages: Record<string, string> = {
-        access_denied: 'GitHub authorization was denied.',
-        expired_attempt: 'That GitHub request expired or could not be verified. Please try again.',
+        access_denied: `${provider} authorization was denied.`,
+        expired_attempt: `That ${provider} request expired or could not be verified. Please try again.`,
         github_account_linked: 'That GitHub account is already connected to another account.',
         github_already_linked: 'A different GitHub account is already connected. Disconnect it first.',
+        google_account_linked: 'That Google account is already connected to another account.',
+        google_already_linked: 'A different Google account is already connected. Disconnect it first.',
         private_access_denied: 'GitHub App access was not granted.',
         private_install_failed: 'The GitHub App installation could not be verified. Please try again.',
-        session_changed: 'Your sign-in session changed. Please sign in again before connecting GitHub.',
+        session_changed: `Your sign-in session changed. Please sign in again before connecting ${provider}.`,
       };
-      setGithubActionError(messages[error] ?? 'GitHub could not complete the request. Please try again.');
+      setGithubActionError(messages[error] ?? `${provider} could not complete the request. Please try again.`);
     }
   }, [searchParams]);
 
@@ -275,6 +286,7 @@ export function SettingsPage() {
       }
 
       const existingGemini = savedKeys.find((key) => key.provider === 'gemini');
+      let modelUpdated = false;
       if (!trimmedGemini && existingGemini && existingGemini.model !== effectiveModel) {
         const res = await apiFetch('/api/settings/keys/gemini', {
           method: 'PATCH',
@@ -283,6 +295,7 @@ export function SettingsPage() {
         });
         const result = await safeJson<{ error?: string }>(res);
         if (!res.ok) throw new Error(result.error || 'Unable to update the Gemini model.');
+        modelUpdated = true;
       }
       await loadSavedKeys();
       setGeminiApiKey('');
@@ -291,7 +304,9 @@ export function SettingsPage() {
       setSavedBanner(
         inputs.length
           ? 'Credentials verified and saved securely for your account.'
-          : 'No new credentials entered. Existing saved credentials are unchanged.'
+          : modelUpdated
+            ? `Updated default Gemini model to ${effectiveModel}.`
+            : 'No new credentials entered. Existing saved credentials are unchanged.'
       );
     } catch (err) {
       setVerifyError(
@@ -380,39 +395,48 @@ export function SettingsPage() {
     }
   };
 
-  const handleDisconnectGitHub = async () => {
+  const handleDisconnectOAuth = async (provider: 'github' | 'google') => {
+    const label = provider === 'google' ? 'Google' : 'GitHub';
     setGithubBusy(true);
     setGithubActionError(null);
     setGithubActionNotice(null);
     try {
-      const res = await apiFetch('/api/auth/github/disconnect', { method: 'POST' });
+      const res = await apiFetch(`/api/auth/${provider}/disconnect`, { method: 'POST' });
       const data = await safeJson<{ error?: string }>(res);
-      if (!res.ok) throw new Error(data.error || 'Unable to disconnect GitHub.');
-      setGithubSettings((current) => current ? { ...current, githubAccount: null } : current);
-      setGithubActionNotice('GitHub sign-in disconnected.');
+      if (!res.ok) throw new Error(data.error || `Unable to disconnect ${label}.`);
+      setGithubSettings((current) => {
+        if (!current) return current;
+        const next = provider === 'github'
+          ? { ...current, githubAccount: null }
+          : { ...current, googleAccount: null };
+        const remainingOAuthCount = Number(Boolean(next.githubAccount)) + Number(Boolean(next.googleAccount));
+        return { ...next, canDisconnectOAuth: next.passwordSet || remainingOAuthCount > 1 };
+      });
+      setGithubActionNotice(`${label} sign-in disconnected.`);
     } catch (error) {
-      setGithubActionError(error instanceof Error ? error.message : 'Unable to disconnect GitHub.');
+      setGithubActionError(error instanceof Error ? error.message : `Unable to disconnect ${label}.`);
     } finally {
       setGithubBusy(false);
     }
   };
 
-  const handleStartGitHubLink = async () => {
+  const handleStartOAuthLink = async (provider: 'github' | 'google') => {
+    const label = provider === 'google' ? 'Google' : 'GitHub';
     setGithubBusy(true);
     setGithubActionError(null);
     try {
-      const res = await apiFetch('/api/auth/github/link/start', {
+      const res = await apiFetch(`/api/auth/${provider}/link/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ redirectAfter: '/settings' }),
       });
       const data = await safeJson<{ authorizationUrl?: string; error?: string }>(res);
       if (!res.ok || !data.authorizationUrl) {
-        throw new Error(data.error || 'Unable to start GitHub account linking.');
+        throw new Error(data.error || `Unable to start ${label} account linking.`);
       }
       window.location.assign(data.authorizationUrl);
     } catch (error) {
-      setGithubActionError(error instanceof Error ? error.message : 'Unable to start GitHub account linking.');
+      setGithubActionError(error instanceof Error ? error.message : `Unable to start ${label} account linking.`);
       setGithubBusy(false);
     }
   };
@@ -489,10 +513,10 @@ export function SettingsPage() {
           <div className="border-b border-[#232832] pb-4">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-[#F3F4F6]">
               <GitBranch className="h-4 w-4 text-sky-400" />
-              GitHub sign-in and private repositories
+              Connected sign-in accounts and private repositories
             </h2>
             <p className="mt-1 text-[11px] leading-relaxed text-[#9CA3AF]">
-              GitHub sign-in reads your name, avatar and primary verified email. Private repository access is separate and limited to read-only Contents.
+              Google and GitHub sign-in read only your name, avatar and primary verified email. Private repository access is separate and limited to read-only GitHub Contents.
             </p>
           </div>
 
@@ -506,6 +530,43 @@ export function SettingsPage() {
               {githubActionError || githubSettingsError}
             </div>
           )}
+
+          {githubSettings?.googleAccount ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232832] bg-[#0B0D10] p-3">
+              <div className="flex items-center gap-3">
+                {githubSettings.googleAccount.avatarUrl && (
+                  <img
+                    src={githubSettings.googleAccount.avatarUrl}
+                    alt=""
+                    className="h-8 w-8 rounded-full"
+                  />
+                )}
+                <div>
+                  <div className="text-xs font-medium text-[#E6E9EF]">
+                    Connected as {githubSettings.googleAccount.email}
+                  </div>
+                  <div className="text-[11px] text-[#9CA3AF]">Google sign-in</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleDisconnectOAuth('google')}
+                disabled={githubBusy || !githubSettings.canDisconnectOAuth}
+                className="rounded border border-[#3B414D] px-3 py-1.5 text-[11px] text-[#D1D5DB] hover:border-rose-500 hover:text-rose-300 disabled:opacity-50"
+              >
+                Disconnect
+              </button>
+            </div>
+          ) : githubSettings?.googleOAuthConfigured ? (
+            <button
+              type="button"
+              onClick={() => void handleStartOAuthLink('google')}
+              disabled={githubBusy}
+              className="inline-flex rounded-md border border-[#3B414D] px-3 py-2 text-xs font-medium text-[#E6E9EF] hover:border-sky-500 hover:text-sky-300 disabled:opacity-50"
+            >
+              Connect Google sign-in
+            </button>
+          ) : null}
 
           {githubSettings?.githubAccount ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232832] bg-[#0B0D10] p-3">
@@ -526,8 +587,8 @@ export function SettingsPage() {
               </div>
               <button
                 type="button"
-                onClick={handleDisconnectGitHub}
-                disabled={githubBusy || !githubSettings.passwordSet}
+                onClick={() => void handleDisconnectOAuth('github')}
+                disabled={githubBusy || !githubSettings.canDisconnectOAuth}
                 className="rounded border border-[#3B414D] px-3 py-1.5 text-[11px] text-[#D1D5DB] hover:border-rose-500 hover:text-rose-300 disabled:opacity-50"
               >
                 Disconnect
@@ -536,7 +597,7 @@ export function SettingsPage() {
           ) : githubSettings?.githubOAuthConfigured ? (
             <button
               type="button"
-              onClick={() => void handleStartGitHubLink()}
+              onClick={() => void handleStartOAuthLink('github')}
               disabled={githubBusy}
               className="inline-flex rounded-md border border-[#3B414D] px-3 py-2 text-xs font-medium text-[#E6E9EF] hover:border-sky-500 hover:text-sky-300 disabled:opacity-50"
             >
@@ -671,6 +732,11 @@ export function SettingsPage() {
                       {serverStatus.hasServerGithubToken ? 'Configured' : 'Public only (60 req/hr)'}
                     </span>
                   </span>
+                  {serverStatus.encryptionConfigured === false && (
+                    <span className="text-rose-400">
+                      APP_ENCRYPTION_KEY is not set; saving credentials is disabled.
+                    </span>
+                  )}
                 </div>
               )}
             </div>

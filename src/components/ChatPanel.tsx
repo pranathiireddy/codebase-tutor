@@ -286,6 +286,8 @@ export function ChatPanel({
   const playbackHandleRef = useRef<PlaybackHandle | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const lastAutoReadIdRef = useRef<string | null>(null);
+  const prevChatIdForAutoReadRef = useRef<string | null>(activeChatId);
+  const prevMessageCountRef = useRef<number>(messages.length);
 
   const handleTraceToken = async (token: string, citations?: ChatCitation[]) => {
     if (!onTraceCode) return;
@@ -372,13 +374,26 @@ export function ChatPanel({
   }, [messages, loading]);
 
   useEffect(() => {
-    if (!autoRead || messages.length === 0) return;
+    const chatChanged = prevChatIdForAutoReadRef.current !== activeChatId;
+    const prevCount = prevMessageCountRef.current;
+    prevChatIdForAutoReadRef.current = activeChatId;
+    prevMessageCountRef.current = messages.length;
+
+    if (messages.length === 0) return;
     const latest = messages[messages.length - 1];
+    // Skip auto-read when switching chats or hydrating initial history (0 -> N messages)
+    if (chatChanged || prevCount === 0) {
+      if (latest.role === 'assistant') {
+        lastAutoReadIdRef.current = latest.id;
+      }
+      return;
+    }
+    if (!autoRead) return;
     if (latest.role === 'assistant' && !latest.error && latest.id !== lastAutoReadIdRef.current) {
       lastAutoReadIdRef.current = latest.id;
       void speakMessage(latest);
     }
-  }, [messages, autoRead]);
+  }, [messages, autoRead, activeChatId]);
 
   useEffect(() => {
     const resetDrag = () => {

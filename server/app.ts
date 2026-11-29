@@ -21,6 +21,7 @@ import {
 import { config } from './config.ts';
 import {
   consumeGeminiDailyQuota,
+  countOAuthAccountsForUser,
   createSession,
   changePasswordAndRotateSession,
   clearFailedLogins,
@@ -56,13 +57,15 @@ import {
   recordAuditEvent,
   recordFailedLogin,
   refreshOAuthAccount,
+  refundGeminiDailyQuota,
   linkOAuthAccount,
   unlinkOAuthAccount,
   renameChat,
   revokeAllSessions,
   revokeSession,
-  saveChatMessage,
+  saveChatExchange,
   saveUserPreferences,
+  type OAuthProvider,
   type UserApiKeyProvider,
   type ChatMessageRecord,
 } from './db/index.ts';
@@ -70,6 +73,7 @@ import {
   clearSessionCookie,
   clearGitHubAppStateCookie,
   clearGitHubOAuthStateCookie,
+  clearGoogleOAuthStateCookie,
   createSessionCredentials,
   csrfProtection,
   currentSessionIdHash,
@@ -84,8 +88,10 @@ import {
   setSessionCookie,
   setGitHubAppStateCookie,
   setGitHubOAuthStateCookie,
+  setGoogleOAuthStateCookie,
   GITHUB_APP_STATE_COOKIE_NAME,
   GITHUB_OAUTH_STATE_COOKIE_NAME,
+  GOOGLE_OAUTH_STATE_COOKIE_NAME,
   GITHUB_OAUTH_STATE_TTL_MS,
   SESSION_IDLE_TIMEOUT_MS,
   signupRateLimiter,
@@ -95,6 +101,7 @@ import {
 } from './auth.ts';
 import type { ChatCitation, ChatContext, DiagramType, UserProfile } from '../src/types/codebase.ts';
 import { getGitHubAuthorizationUrl, fetchGitHubIdentity, GitHubOAuthError } from './githubOAuth.ts';
+import { getGoogleAuthorizationUrl, fetchGoogleIdentity, GoogleOAuthError } from './googleOAuth.ts';
 import { decryptSecret, decryptUserApiKey, encryptSecret, encryptUserApiKey } from './secretCrypto.ts';
 import { redactErrorFields, redactSecrets } from './redaction.ts';
 import {
@@ -165,6 +172,9 @@ function serializeChatMessage(message: ChatMessageRecord) {
 
 export function createApp(): express.Express {
   const app = express();
+  if (config.trustProxy !== false) {
+    app.set('trust proxy', config.trustProxy);
+  }
   app.use((_req: Request, res: Response, next: NextFunction) => {
     const sendJson = res.json.bind(res);
     res.json = ((body: unknown) => sendJson(redactErrorFields(body))) as Response['json'];
@@ -230,9 +240,22 @@ export function createApp(): express.Express {
     return consumeGeminiDailyQuota(userId, today, config.serverKeyDailyCap);
   }
 
+  function refundServerKeyRequest(userId: string, hasUserKey: boolean): void {
+    if (hasUserKey || !config.allowServerKey) return;
+    const today = new Date().toISOString().slice(0, 10);
+    refundGeminiDailyQuota(userId, today);
+  }
+
+  function createHttpError(status: number, message: string): Error & { status: number } {
+    return Object.assign(new Error(message), { status });
+  }
+
   function getUserKey(userId: string, provider: UserApiKeyProvider): string | undefined {
     const record = getUserApiKey(userId, provider);
     if (!record) return undefined;
+    if (!config.encryptionConfigured) {
+      throw createHttpError(503, 'Credential encryption is not configured on the server (set APP_ENCRYPTION_KEY).');
+    }
     markUserApiKeyUsed(userId, provider, Date.now());
     return decryptUserApiKey(record);
   }
@@ -289,9 +312,10 @@ export function createApp(): express.Express {
     return crypto.createHash('sha256').update(state).digest('hex');
   }
 
-  function completeGitHubLogin(
+  function completeOAuthLogin(
     req: Request,
     res: Response,
+    provider: OAuthProvider,
     user: { id: string; email: string; name: string; role: string },
     redirectAfter: string
   ): void {
@@ -299,8 +323,296 @@ export function createApp(): express.Express {
     createSession(session);
     setSessionCookie(res, token);
     clearFailedLogins(user.id, session.now);
-    audit(req, 'github_login_success', user.id);
+    audit(req, `${provider}_login_success`, user.id);
     res.redirect(redirectAfter);
+  }
+
+  const oauthProviders = {
+    github: {
+      label: 'GitHub',
+      isConfigured: () => config.githubOAuthConfigured,
+      cookieName: GITHUB_OAUTH_STATE_COOKIE_NAME,
+      setStateCookie: setGitHubOAuthStateCookie,
+      clearStateCookie: clearGitHubOAuthStateCookie,
+      getAuthorizationUrl: getGitHubAuthorizationUrl,
+      fetchIdentity: fetchGitHubIdentity,
+      isProviderError: (error: unknown): error is GitHubOAuthError => error instanceof GitHubOAuthError,
+      errorQueryParam: 'github_error',
+      connectedQueryParam: 'github',
+    },
+    google: {
+      label: 'Google',
+      isConfigured: () => config.googleOAuthConfigured,
+      cookieName: GOOGLE_OAUTH_STATE_COOKIE_NAME,
+      setStateCookie: setGoogleOAuthStateCookie,
+      clearStateCookie: clearGoogleOAuthStateCookie,
+      getAuthorizationUrl: getGoogleAuthorizationUrl,
+      fetchIdentity: fetchGoogleIdentity,
+      isProviderError: (error: unknown): error is GoogleOAuthError => error instanceof GoogleOAuthError,
+      errorQueryParam: 'google_error',
+      connectedQueryParam: 'google',
+    },
+  } as const;
+
+  function registerOAuthRoutes(provider: OAuthProvider): void {
+    const spec = oauthProviders[provider];
+
+    app.get(`/api/auth/${provider}/config`, (_req: Request, res: Response) => {
+      res.json({ enabled: spec.isConfigured() });
+    });
+
+    app.get(`/api/auth/${provider}/start`, githubStartLimiter, optionalAuth, (req: Request, res: Response) => {
+      const rawPurpose = req.query.purpose;
+      if (rawPurpose !== undefined && rawPurpose !== 'login') {
+        res.status(400).json({ error: `${spec.label} account linking must be started by an authenticated request.` });
+        return;
+      }
+      const auth = getAuthContext(res);
+      if (!spec.isConfigured()) {
+        res.status(503).json({ error: `${spec.label} sign-in is not configured.` });
+        return;
+      }
+      const redirectAfter = parseRelativeRedirect(req.query.redirect_after, '/workspace');
+      if (!redirectAfter) {
+        res.status(400).json({ error: 'The redirect must be a relative path.' });
+        return;
+      }
+
+      const state = crypto.randomBytes(32).toString('base64url');
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+      const now = Date.now();
+      const authorizationUrl = spec.getAuthorizationUrl(state, challenge);
+      createOAuthState({
+        stateHash: hashOAuthState(state),
+        codeVerifierEnc: encryptSecret(verifier),
+        provider,
+        purpose: 'login',
+        userId: null,
+        redirectAfter,
+        createdAt: now,
+        expiresAt: now + GITHUB_OAUTH_STATE_TTL_MS,
+        usedAt: null,
+      });
+      spec.setStateCookie(res, state);
+      audit(req, `${provider}_login_start`, auth?.user.id ?? null);
+      res.redirect(authorizationUrl);
+    });
+
+    app.post(
+      `/api/auth/${provider}/link/start`,
+      githubStartLimiter,
+      requireAuth,
+      (req: Request, res: Response) => {
+        const auth = getAuthContext(res)!;
+        if (!spec.isConfigured()) {
+          res.status(503).json({ error: `${spec.label} sign-in is not configured.` });
+          return;
+        }
+        const redirectAfter = parseRelativeRedirect(
+          (req.body as { redirectAfter?: unknown })?.redirectAfter,
+          '/settings'
+        );
+        if (!redirectAfter) {
+          res.status(400).json({ error: 'The redirect must be a relative path.' });
+          return;
+        }
+
+        const state = crypto.randomBytes(32).toString('base64url');
+        const verifier = crypto.randomBytes(32).toString('base64url');
+        const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+        const now = Date.now();
+        const authorizationUrl = spec.getAuthorizationUrl(state, challenge);
+        createOAuthState({
+          stateHash: hashOAuthState(state),
+          codeVerifierEnc: encryptSecret(verifier),
+          provider,
+          purpose: 'link',
+          userId: auth.user.id,
+          redirectAfter,
+          createdAt: now,
+          expiresAt: now + GITHUB_OAUTH_STATE_TTL_MS,
+          usedAt: null,
+        });
+        spec.setStateCookie(res, state);
+        audit(req, `${provider}_link_start`, auth.user.id);
+        res.json({ authorizationUrl });
+      }
+    );
+
+    app.get(
+      `/api/auth/${provider}/callback`,
+      githubCallbackLimiter,
+      optionalAuth,
+      async (req: Request, res: Response, next: NextFunction) => {
+        const stateValue = req.query.state;
+        const cookieState = req.cookies?.[spec.cookieName];
+        if (
+          typeof stateValue !== 'string' ||
+          typeof cookieState !== 'string' ||
+          !compareStateValues(stateValue, cookieState)
+        ) {
+          spec.clearStateCookie(res);
+          audit(req, `${provider}_login_failure`, null, { reason: 'state_mismatch' });
+          res.redirect(`/login?${spec.errorQueryParam}=expired_attempt`);
+          return;
+        }
+
+        const state = consumeOAuthState(hashOAuthState(stateValue), Date.now(), provider);
+        spec.clearStateCookie(res);
+        if (!state || (state.purpose !== 'login' && state.purpose !== 'link')) {
+          audit(req, `${provider}_login_failure`, null, { reason: 'expired_attempt' });
+          res.redirect(`/login?${spec.errorQueryParam}=expired_attempt`);
+          return;
+        }
+        const isLink = state.purpose === 'link';
+        const failureEvent = isLink ? `${provider}_link_failure` : `${provider}_login_failure`;
+        const failureRedirect = (reason: string) => {
+          audit(req, failureEvent, state.userId, { reason });
+          res.redirect(addRedirectResult(
+            isLink ? state.redirectAfter : state.redirectAfter === '/signup' ? '/signup' : '/login',
+            spec.errorQueryParam,
+            reason
+          ));
+        };
+        const auth = getAuthContext(res);
+        if (isLink && (!auth || auth.user.id !== state.userId)) {
+          failureRedirect('session_changed');
+          return;
+        }
+        if (typeof req.query.error === 'string') {
+          failureRedirect(req.query.error === 'access_denied' ? 'access_denied' : 'provider_error');
+          return;
+        }
+        const code = req.query.code;
+        if (typeof code !== 'string' || !code || !state.codeVerifierEnc) {
+          failureRedirect('invalid_code');
+          return;
+        }
+
+        let identity: Awaited<ReturnType<typeof spec.fetchIdentity>>;
+        try {
+          identity = await spec.fetchIdentity(code, decryptSecret(state.codeVerifierEnc));
+        } catch (error) {
+          const reason = spec.isProviderError(error) ? error.code : 'provider_error';
+          failureRedirect(reason);
+          return;
+        }
+
+        try {
+          const accountLinkedReason = `${provider}_account_linked`;
+          const alreadyLinkedReason = `${provider}_already_linked`;
+
+          if (isLink) {
+            const currentUserId = auth!.user.id;
+            const linkedIdentity = findOAuthAccount(identity.providerUserId, provider);
+            if (linkedIdentity && linkedIdentity.user.id !== currentUserId) {
+              failureRedirect(accountLinkedReason);
+              return;
+            }
+            const currentLink = getOAuthAccountForUser(currentUserId, provider);
+            if (currentLink && currentLink.providerUserId !== identity.providerUserId) {
+              failureRedirect(alreadyLinkedReason);
+              return;
+            }
+            if (linkedIdentity) {
+              refreshOAuthAccount(
+                identity.providerUserId,
+                identity.providerLogin,
+                identity.avatarUrl,
+                Date.now(),
+                provider
+              );
+            } else if (!linkOAuthAccount({
+              id: crypto.randomUUID(),
+              userId: currentUserId,
+              provider,
+              providerUserId: identity.providerUserId,
+              providerLogin: identity.providerLogin,
+              avatarUrl: identity.avatarUrl,
+              now: Date.now(),
+            })) {
+              failureRedirect(accountLinkedReason);
+              return;
+            }
+            audit(req, `${provider}_account_linked`, currentUserId);
+            res.redirect(addRedirectResult(state.redirectAfter, spec.connectedQueryParam, 'connected'));
+            return;
+          }
+
+          const linked = findOAuthAccount(identity.providerUserId, provider);
+          if (linked) {
+            refreshOAuthAccount(
+              identity.providerUserId,
+              identity.providerLogin,
+              identity.avatarUrl,
+              Date.now(),
+              provider
+            );
+            const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
+              ? '/workspace'
+              : state.redirectAfter;
+            completeOAuthLogin(req, res, provider, linked.user, successRedirect);
+            return;
+          }
+
+          const now = Date.now();
+          const outcome = createOAuthUser(
+            {
+              id: crypto.randomUUID(),
+              email: identity.verifiedEmail,
+              name: identity.name,
+              role: 'Student / Developer',
+              emailVerifiedAt: now,
+            },
+            {
+              id: crypto.randomUUID(),
+              provider,
+              providerUserId: identity.providerUserId,
+              providerLogin: identity.providerLogin,
+              avatarUrl: identity.avatarUrl,
+              now,
+            }
+          );
+          const concurrentLogin = findOAuthAccount(identity.providerUserId, provider);
+          if (concurrentLogin) {
+            const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
+              ? '/workspace'
+              : state.redirectAfter;
+            completeOAuthLogin(req, res, provider, concurrentLogin.user, successRedirect);
+            return;
+          }
+          if (outcome === 'email_exists') {
+            failureRedirect('existing_email');
+            return;
+          }
+          failureRedirect(accountLinkedReason);
+        } catch (error) {
+          next(error);
+        }
+      }
+    );
+
+    app.post(`/api/auth/${provider}/disconnect`, requireAuth, (req: Request, res: Response) => {
+      const auth = getAuthContext(res)!;
+      const user = findUserById(auth.user.id);
+      if (!user) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      if (!user.passwordHash && countOAuthAccountsForUser(user.id) <= 1) {
+        res.status(409).json({
+          error: 'Set a password or connect another sign-in method before disconnecting your only sign-in method.',
+        });
+        return;
+      }
+      if (!unlinkOAuthAccount(user.id, provider)) {
+        res.status(404).json({ error: `No ${spec.label} account is connected.` });
+        return;
+      }
+      audit(req, `${provider}_account_unlinked`, user.id);
+      res.json({ ok: true });
+    });
   }
 
 // Health check
@@ -313,235 +625,8 @@ app.get('/api/auth/csrf', (req: Request, res: Response) => {
   res.json({ csrfToken: res.locals.csrfToken ?? req.cookies?.codebase_tutor_csrf });
 });
 
-app.get('/api/auth/github/config', (_req: Request, res: Response) => {
-  res.json({ enabled: config.githubOAuthConfigured });
-});
-
-app.get('/api/auth/github/start', githubStartLimiter, optionalAuth, (req: Request, res: Response) => {
-  const rawPurpose = req.query.purpose;
-  if (rawPurpose !== undefined && rawPurpose !== 'login') {
-    res.status(400).json({ error: 'GitHub account linking must be started by an authenticated request.' });
-    return;
-  }
-  const auth = getAuthContext(res);
-  if (!config.githubOAuthConfigured) {
-    res.status(503).json({ error: 'GitHub sign-in is not configured.' });
-    return;
-  }
-  const redirectAfter = parseRelativeRedirect(
-    req.query.redirect_after,
-    '/workspace'
-  );
-  if (!redirectAfter) {
-    res.status(400).json({ error: 'The redirect must be a relative path.' });
-    return;
-  }
-
-  const state = crypto.randomBytes(32).toString('base64url');
-  const verifier = crypto.randomBytes(32).toString('base64url');
-  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
-  const now = Date.now();
-  const authorizationUrl = getGitHubAuthorizationUrl(state, challenge);
-  createOAuthState({
-    stateHash: hashOAuthState(state),
-    codeVerifierEnc: encryptSecret(verifier),
-    purpose: 'login',
-    userId: null,
-    redirectAfter,
-    createdAt: now,
-    expiresAt: now + GITHUB_OAUTH_STATE_TTL_MS,
-    usedAt: null,
-  });
-  setGitHubOAuthStateCookie(res, state);
-  audit(req, 'github_login_start', auth?.user.id ?? null);
-  res.redirect(authorizationUrl);
-});
-
-app.post(
-  '/api/auth/github/link/start',
-  githubStartLimiter,
-  requireAuth,
-  (req: Request, res: Response) => {
-    const auth = getAuthContext(res)!;
-    if (!config.githubOAuthConfigured) {
-      res.status(503).json({ error: 'GitHub sign-in is not configured.' });
-      return;
-    }
-    const redirectAfter = parseRelativeRedirect(
-      (req.body as { redirectAfter?: unknown })?.redirectAfter,
-      '/settings'
-    );
-    if (!redirectAfter) {
-      res.status(400).json({ error: 'The redirect must be a relative path.' });
-      return;
-    }
-
-    const state = crypto.randomBytes(32).toString('base64url');
-    const verifier = crypto.randomBytes(32).toString('base64url');
-    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
-    const now = Date.now();
-    const authorizationUrl = getGitHubAuthorizationUrl(state, challenge);
-    createOAuthState({
-      stateHash: hashOAuthState(state),
-      codeVerifierEnc: encryptSecret(verifier),
-      purpose: 'link',
-      userId: auth.user.id,
-      redirectAfter,
-      createdAt: now,
-      expiresAt: now + GITHUB_OAUTH_STATE_TTL_MS,
-      usedAt: null,
-    });
-    setGitHubOAuthStateCookie(res, state);
-    audit(req, 'github_link_start', auth.user.id);
-    res.json({ authorizationUrl });
-  }
-);
-
-app.get(
-  '/api/auth/github/callback',
-  githubCallbackLimiter,
-  optionalAuth,
-  async (req: Request, res: Response, next: NextFunction) => {
-    const stateValue = req.query.state;
-    const cookieState = req.cookies?.[GITHUB_OAUTH_STATE_COOKIE_NAME];
-    if (
-      typeof stateValue !== 'string' ||
-      typeof cookieState !== 'string' ||
-      !compareStateValues(stateValue, cookieState)
-    ) {
-      clearGitHubOAuthStateCookie(res);
-      audit(req, 'github_login_failure', null, { reason: 'state_mismatch' });
-      res.redirect('/login?github_error=expired_attempt');
-      return;
-    }
-
-    const state = consumeOAuthState(hashOAuthState(stateValue), Date.now());
-    clearGitHubOAuthStateCookie(res);
-    if (!state || (state.purpose !== 'login' && state.purpose !== 'link')) {
-      audit(req, 'github_login_failure', null, { reason: 'expired_attempt' });
-      res.redirect('/login?github_error=expired_attempt');
-      return;
-    }
-    const isLink = state.purpose === 'link';
-    const failureEvent = isLink ? 'github_link_failure' : 'github_login_failure';
-    const failureRedirect = (reason: string) => {
-      audit(req, failureEvent, state.userId, { reason });
-      res.redirect(addRedirectResult(
-        isLink ? state.redirectAfter : state.redirectAfter === '/signup' ? '/signup' : '/login',
-        'github_error',
-        reason
-      ));
-    };
-    const auth = getAuthContext(res);
-    if (isLink && (!auth || auth.user.id !== state.userId)) {
-      failureRedirect('session_changed');
-      return;
-    }
-    if (typeof req.query.error === 'string') {
-      failureRedirect(req.query.error === 'access_denied' ? 'access_denied' : 'provider_error');
-      return;
-    }
-    const code = req.query.code;
-    if (typeof code !== 'string' || !code || !state.codeVerifierEnc) {
-      failureRedirect('invalid_code');
-      return;
-    }
-
-    let identity: Awaited<ReturnType<typeof fetchGitHubIdentity>>;
-    try {
-      identity = await fetchGitHubIdentity(code, decryptSecret(state.codeVerifierEnc));
-    } catch (error) {
-      const reason = error instanceof GitHubOAuthError ? error.code : 'provider_error';
-      failureRedirect(reason);
-      return;
-    }
-
-    try {
-      if (isLink) {
-        const currentUserId = auth!.user.id;
-        const linkedIdentity = findOAuthAccount(identity.providerUserId);
-        if (linkedIdentity && linkedIdentity.user.id !== currentUserId) {
-          failureRedirect('github_account_linked');
-          return;
-        }
-        const currentLink = getOAuthAccountForUser(currentUserId);
-        if (currentLink && currentLink.providerUserId !== identity.providerUserId) {
-          failureRedirect('github_already_linked');
-          return;
-        }
-        if (linkedIdentity) {
-          refreshOAuthAccount(
-            identity.providerUserId,
-            identity.providerLogin,
-            identity.avatarUrl,
-            Date.now()
-          );
-        } else if (!linkOAuthAccount({
-          id: crypto.randomUUID(),
-          userId: currentUserId,
-          providerUserId: identity.providerUserId,
-          providerLogin: identity.providerLogin,
-          avatarUrl: identity.avatarUrl,
-          now: Date.now(),
-        })) {
-          failureRedirect('github_account_linked');
-          return;
-        }
-        audit(req, 'github_account_linked', currentUserId);
-        res.redirect(addRedirectResult(state.redirectAfter, 'github', 'connected'));
-        return;
-      }
-
-      const linked = findOAuthAccount(identity.providerUserId);
-      if (linked) {
-        refreshOAuthAccount(
-          identity.providerUserId,
-          identity.providerLogin,
-          identity.avatarUrl,
-          Date.now()
-        );
-        const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
-          ? '/workspace'
-          : state.redirectAfter;
-        completeGitHubLogin(req, res, linked.user, successRedirect);
-        return;
-      }
-
-      const now = Date.now();
-      const outcome = createOAuthUser(
-        {
-          id: crypto.randomUUID(),
-          email: identity.verifiedEmail,
-          name: identity.name,
-          role: 'Student / Developer',
-          emailVerifiedAt: now,
-        },
-        {
-          id: crypto.randomUUID(),
-          providerUserId: identity.providerUserId,
-          providerLogin: identity.providerLogin,
-          avatarUrl: identity.avatarUrl,
-          now,
-        }
-      );
-      const concurrentLogin = findOAuthAccount(identity.providerUserId);
-      if (concurrentLogin) {
-        const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
-          ? '/workspace'
-          : state.redirectAfter;
-        completeGitHubLogin(req, res, concurrentLogin.user, successRedirect);
-        return;
-      }
-      if (outcome === 'email_exists') {
-        failureRedirect('existing_email');
-        return;
-      }
-      failureRedirect('github_account_linked');
-    } catch (error) {
-      next(error);
-    }
-  }
-);
+registerOAuthRoutes('github');
+registerOAuthRoutes('google');
 
 app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Response) => {
   const { name, email, password, role } = (req.body ?? {}) as {
@@ -734,12 +819,19 @@ app.get('/api/settings/github', requireAuth, (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Account not found.' });
     return;
   }
-  const account = getOAuthAccountForUser(user.id);
+  const githubAccount = getOAuthAccountForUser(user.id, 'github');
+  const googleAccount = getOAuthAccountForUser(user.id, 'google');
+  const canDisconnectOAuth = Boolean(user.passwordHash) || countOAuthAccountsForUser(user.id) > 1;
   res.json({
     githubOAuthConfigured: config.githubOAuthConfigured,
+    googleOAuthConfigured: config.googleOAuthConfigured,
     passwordSet: Boolean(user.passwordHash),
-    githubAccount: account
-      ? { login: account.providerLogin, avatarUrl: account.avatarUrl }
+    canDisconnectOAuth,
+    githubAccount: githubAccount
+      ? { login: githubAccount.providerLogin, avatarUrl: githubAccount.avatarUrl }
+      : null,
+    googleAccount: googleAccount
+      ? { email: googleAccount.providerLogin, avatarUrl: googleAccount.avatarUrl }
       : null,
     githubAppConfigured: config.githubAppConfigured,
     installations: listGithubAppInstallations(user.id).map((installation) => ({
@@ -747,25 +839,6 @@ app.get('/api/settings/github', requireAuth, (_req: Request, res: Response) => {
       accountLogin: installation.accountLogin,
     })),
   });
-});
-
-app.post('/api/auth/github/disconnect', requireAuth, (req: Request, res: Response) => {
-  const auth = getAuthContext(res)!;
-  const user = findUserById(auth.user.id);
-  if (!user) {
-    res.status(404).json({ error: 'Account not found.' });
-    return;
-  }
-  if (!user.passwordHash) {
-    res.status(409).json({ error: 'Set a password before disconnecting your only sign-in method.' });
-    return;
-  }
-  if (!unlinkOAuthAccount(user.id)) {
-    res.status(404).json({ error: 'No GitHub account is connected.' });
-    return;
-  }
-  audit(req, 'github_account_unlinked', user.id);
-  res.json({ ok: true });
 });
 
 app.post(
@@ -904,6 +977,7 @@ app.get('/api/settings/status', requireAuth, (_req: Request, res: Response) => {
   const geminiKey = config.geminiApiKey ?? '';
   const githubTok = config.githubToken ?? '';
   res.json({
+    encryptionConfigured: config.encryptionConfigured,
     hasServerGeminiKey:
       config.allowServerKey &&
       Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY') &&
@@ -955,6 +1029,12 @@ app.post('/api/settings/keys/:provider/test', requireAuth, async (req: Request, 
 });
 
 app.put('/api/settings/keys/:provider', requireAuth, (req: Request, res: Response) => {
+  if (!config.encryptionConfigured) {
+    res.status(503).json({
+      error: 'Credential encryption is not configured on the server (set APP_ENCRYPTION_KEY).',
+    });
+    return;
+  }
   const provider = parseUserKeyProvider(String(req.params.provider));
   const user = getRequestUser(res)!;
   const body = req.body as { value?: unknown; model?: unknown };
@@ -1043,7 +1123,10 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
     });
     res.json({ repository: record });
   } catch (err) {
-    res.status(400).json({
+    const status = typeof (err as { status?: number })?.status === 'number'
+      ? (err as { status: number }).status
+      : 400;
+    res.status(status).json({
       error: err instanceof Error ? err.message : 'Invalid repository URL.',
     });
   }
@@ -1573,6 +1656,10 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
   }
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  if (userGeminiKey && !config.encryptionConfigured) {
+    res.status(503).json({ error: 'Credential encryption is not configured on the server (set APP_ENCRYPTION_KEY).' });
+    return;
+  }
   const apiKeyOverride = userGeminiKey ? decryptUserApiKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
   if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
@@ -1586,18 +1673,7 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
     config.chatHistoryMaxMessages,
     config.chatHistoryMaxChars
   );
-  const now = Date.now();
-  const userMessage = saveChatMessage(user.id, chatId, {
-    id: crypto.randomUUID(),
-    role: 'user',
-    content: question,
-    contextLabel: contextLabel || undefined,
-    createdAt: now,
-  });
-  if (!userMessage) {
-    res.status(404).json({ error: 'Chat not found.' });
-    return;
-  }
+  const userMessageCreatedAt = Date.now();
 
   try {
     const result = await generateGroundedExplanation(
@@ -1613,15 +1689,26 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
         updateUserApiKeyModel(user.id, 'gemini', result.modelUsed);
       }
     }
-    const assistantMessage = saveChatMessage(user.id, chatId, {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: result.answer,
-      citations: result.citations,
-      confidence: result.confidenceSummary,
-      createdAt: Date.now(),
-    });
-    if (!assistantMessage) {
+    const saved = saveChatExchange(
+      user.id,
+      chatId,
+      {
+        id: crypto.randomUUID(),
+        role: 'user',
+        content: question,
+        contextLabel: contextLabel || undefined,
+        createdAt: userMessageCreatedAt,
+      },
+      {
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: result.answer,
+        citations: result.citations,
+        confidence: result.confidenceSummary,
+        createdAt: Date.now(),
+      }
+    );
+    if (!saved) {
       res.status(409).json({ error: 'Chat was deleted before the answer could be saved.' });
       return;
     }
@@ -1630,10 +1717,11 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
       citations: result.citations,
       confidenceSummary: result.confidenceSummary,
       modelUsed: result.modelUsed,
-      userMessage: serializeChatMessage(userMessage),
-      assistantMessage: serializeChatMessage(assistantMessage),
+      userMessage: serializeChatMessage(saved.userMessage),
+      assistantMessage: serializeChatMessage(saved.assistantMessage),
     });
   } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
     const message = err instanceof Error ? err.message : 'Failed to generate explanation.';
     const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
     res.status(status).json({ error: message });
@@ -1649,6 +1737,10 @@ app.post('/api/tts', requireAuth, async (req: Request, res: Response) => {
   }
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  if (userGeminiKey && !config.encryptionConfigured) {
+    res.status(503).json({ error: 'Credential encryption is not configured on the server (set APP_ENCRYPTION_KEY).' });
+    return;
+  }
   const apiKeyOverride = userGeminiKey ? decryptUserApiKey(userGeminiKey) : undefined;
   if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
     res.status(429).json({ error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.' });
@@ -1659,6 +1751,7 @@ app.post('/api/tts', requireAuth, async (req: Request, res: Response) => {
     if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
     res.json(audio);
   } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
     const message = err instanceof Error ? err.message : 'Failed to synthesize speech.';
     const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
     res.status(status).json({ error: message });
