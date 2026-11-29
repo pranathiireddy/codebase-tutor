@@ -43,6 +43,14 @@ import type {
 
 type ExplorationMode = 'overview' | 'code' | 'diagrams';
 
+function formatRepoIdLabel(repoId: string): string {
+  const parts = repoId.split('__');
+  if (parts.length >= 3) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return repoId.replace('__', '/');
+}
+
 export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const { repositoryId } = useParams<{ repositoryId?: string }>();
   const navigate = useNavigate();
@@ -94,6 +102,13 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   // Workspace selection & synchronized state
   const [explorationMode, setExplorationMode] = useState<ExplorationMode>('diagrams');
   const [activeDiagramType, setActiveDiagramType] = useState<DiagramType>(preferences.defaultDiagramType);
+  const hasManuallyChangedDiagramRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasManuallyChangedDiagramRef.current) {
+      setActiveDiagramType(preferences.defaultDiagramType);
+    }
+  }, [preferences.defaultDiagramType]);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [fileData, setFileData] = useState<FileContentResponse | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
@@ -118,6 +133,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const [exploredItemIds, setExploredItemIds] = useState<Set<string>>(new Set());
   const [completedTourSteps, setCompletedTourSteps] = useState<Set<number>>(new Set());
   const [progressError, setProgressError] = useState<string | null>(null);
+  const [workspaceHistoryLoaded, setWorkspaceHistoryLoaded] = useState(false);
   const activeChatIdRef = useRef<string | null>(null);
 
   // Quick import modal
@@ -208,6 +224,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
     setExploredItemIds(new Set());
     setCompletedTourSteps(new Set());
     setProgressError(null);
+    setWorkspaceHistoryLoaded(false);
 
     async function loadAnalysis() {
       try {
@@ -341,6 +358,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
         activeChatIdRef.current = activeChat?.id ?? null;
         if (activeChat) await loadChatMessages(activeChat.id);
         else setMessages([]);
+        if (!cancelled) setWorkspaceHistoryLoaded(true);
       } catch (error) {
         if (!cancelled) {
           setChatError(error instanceof Error ? error.message : 'Unable to load saved workspace data.');
@@ -409,8 +427,10 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   );
 
   useEffect(() => {
-    if (selectedFilePath && repository?.stage === 'ready') void markFileExplored(selectedFilePath);
-  }, [selectedFilePath, repository?.stage, markFileExplored]);
+    if (selectedFilePath && repository?.stage === 'ready' && (readOnly || workspaceHistoryLoaded)) {
+      void markFileExplored(selectedFilePath);
+    }
+  }, [selectedFilePath, repository?.stage, readOnly, workspaceHistoryLoaded, markFileExplored]);
 
   const createChat = useCallback(async (): Promise<ChatRecord | null> => {
     setChatError(null);
@@ -523,8 +543,10 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
         const link = document.createElement('a');
         link.href = url;
         link.download = payload.fileName;
+        document.body.appendChild(link);
         link.click();
-        URL.revokeObjectURL(url);
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         setChatError(null);
       } catch (error) {
         setChatError(error instanceof Error ? error.message : 'Unable to export chat.');
@@ -1138,15 +1160,26 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
       return;
     }
     if (!repository) return;
-    await apiFetch('/api/repositories/analyze', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: repository.url, forceRefresh: true }),
-    });
-    const res = await apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/analysis`);
-    if (res.ok) {
-      const json = await safeJson<{ repository: RepositoryRecord }>(res);
-      setRepository(json.repository);
+    try {
+      const analyzeRes = await apiFetch('/api/repositories/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: repository.url, forceRefresh: true }),
+      });
+      const analyzeJson = await safeJson<{ repository?: RepositoryRecord; error?: string }>(analyzeRes);
+      if (!analyzeRes.ok) {
+        throw new Error(analyzeJson.error || 'Failed to retry repository analysis.');
+      }
+      const res = await apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/analysis`);
+      if (res.ok) {
+        const json = await safeJson<{ repository: RepositoryRecord }>(res);
+        setRepository(json.repository);
+      } else if (analyzeJson.repository) {
+        setRepository(analyzeJson.repository);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to retry repository analysis.';
+      setRepository((prev) => (prev ? { ...prev, stage: 'error', error: msg, stageMessage: msg } : prev));
     }
   };
 
@@ -1215,7 +1248,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
               </option>
             ))}
             {!repositories.some((r) => r.id === targetRepoId) && (
-              <option value={targetRepoId}>{targetRepoId.replace('__', '/')}</option>
+              <option value={targetRepoId}>{formatRepoIdLabel(targetRepoId)}</option>
             )}
           </select>
 
@@ -1295,7 +1328,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <Loader2 className="h-7 w-7 animate-spin text-sky-400 mb-3" />
           <h2 className="text-sm font-semibold text-[#F3F4F6]">
-            Analyzing {repository?.fullName ?? targetRepoId.replace('__', '/')}...
+            Analyzing {repository?.fullName ?? formatRepoIdLabel(targetRepoId)}...
           </h2>
           <p className="mt-1 text-xs text-[#9CA3AF]">
             {repository?.stageMessage ?? 'Fetching repository and running static analysis...'}
@@ -1487,6 +1520,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 showMinimap={preferences.showMinimap}
                 activeDiagramType={activeDiagramType}
                 onChangeDiagramType={(type) => {
+                  hasManuallyChangedDiagramRef.current = true;
                   setActiveDiagramType(type);
                   setSelectedGraphNodeId(null);
                 }}
@@ -1528,6 +1562,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 repository={repository}
                 onOpenCodeLocation={openCodeLocation}
                 onOpenDiagram={(type) => {
+                  hasManuallyChangedDiagramRef.current = true;
                   setActiveDiagramType(type);
                   setExplorationMode('diagrams');
                 }}

@@ -20,10 +20,12 @@ export interface StoredUser {
   deletedAt: number | null;
 }
 
+export type OAuthProvider = 'github' | 'google';
+
 export interface OAuthAccountRecord {
   id: string;
   userId: string;
-  provider: 'github';
+  provider: OAuthProvider;
   providerUserId: string;
   providerLogin: string;
   avatarUrl: string | null;
@@ -34,6 +36,7 @@ export interface OAuthAccountRecord {
 export interface OAuthStateRecord {
   stateHash: string;
   codeVerifierEnc: string | null;
+  provider?: OAuthProvider;
   purpose: 'login' | 'link' | 'private_install';
   userId: string | null;
   redirectAfter: string;
@@ -268,7 +271,7 @@ function toOAuthAccountRecord(row: Record<string, unknown> | undefined): OAuthAc
   return {
     id: String(row.id),
     userId: String(row.user_id),
-    provider: 'github',
+    provider: row.provider === 'google' ? 'google' : 'github',
     providerUserId: String(row.provider_user_id),
     providerLogin: String(row.provider_login),
     avatarUrl: row.avatar_url == null ? null : String(row.avatar_url),
@@ -282,6 +285,7 @@ function toOAuthStateRecord(row: Record<string, unknown> | undefined): OAuthStat
   return {
     stateHash: String(row.state_hash),
     codeVerifierEnc: row.code_verifier_enc == null ? null : String(row.code_verifier_enc),
+    provider: row.provider === 'google' ? 'google' : 'github',
     purpose: String(row.purpose) as OAuthStateRecord['purpose'],
     userId: row.user_id == null ? null : String(row.user_id),
     redirectAfter: String(row.redirect_after),
@@ -311,12 +315,14 @@ export function createOAuthUser(
   user: { id: string; email: string; name: string; role: string; emailVerifiedAt: number },
   account: {
     id: string;
+    provider?: OAuthProvider;
     providerUserId: string;
     providerLogin: string;
     avatarUrl: string | null;
     now: number;
   }
 ): 'created' | 'email_exists' | 'oauth_account_exists' {
+  const provider = account.provider ?? 'github';
   const db = getDatabase();
   const create = db.transaction(() => {
     const now = account.now;
@@ -337,10 +343,11 @@ export function createOAuthUser(
     db.prepare(`
       INSERT INTO oauth_accounts (
         id, user_id, provider, provider_user_id, provider_login, avatar_url, created_at, last_login_at
-      ) VALUES (?, ?, 'github', ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       account.id,
       user.id,
+      provider,
       account.providerUserId,
       account.providerLogin,
       account.avatarUrl,
@@ -359,13 +366,17 @@ export function createOAuthUser(
   }
 }
 
-export function findOAuthAccount(providerUserId: string): {
+export function findOAuthAccount(
+  providerUserId: string,
+  provider: OAuthProvider = 'github'
+): {
   account: OAuthAccountRecord;
   user: StoredUser;
 } | undefined {
   const row = getDatabase().prepare(`
     SELECT oauth_accounts.id AS oauth_id,
            oauth_accounts.user_id AS oauth_user_id,
+           oauth_accounts.provider,
            oauth_accounts.provider_user_id,
            oauth_accounts.provider_login,
            oauth_accounts.avatar_url,
@@ -383,14 +394,15 @@ export function findOAuthAccount(providerUserId: string): {
            users.deleted_at
     FROM oauth_accounts
     JOIN users ON users.id = oauth_accounts.user_id
-    WHERE oauth_accounts.provider = 'github'
+    WHERE oauth_accounts.provider = ?
       AND oauth_accounts.provider_user_id = ?
       AND users.deleted_at IS NULL
-  `).get(providerUserId) as Record<string, unknown> | undefined;
+  `).get(provider, providerUserId) as Record<string, unknown> | undefined;
   if (!row) return undefined;
   const account = toOAuthAccountRecord({
     id: row.oauth_id,
     user_id: row.oauth_user_id,
+    provider: row.provider,
     provider_user_id: row.provider_user_id,
     provider_login: row.provider_login,
     avatar_url: row.avatar_url,
@@ -413,42 +425,56 @@ export function findOAuthAccount(providerUserId: string): {
   return { account, user };
 }
 
-export function getOAuthAccountForUser(userId: string): OAuthAccountRecord | undefined {
+export function getOAuthAccountForUser(
+  userId: string,
+  provider: OAuthProvider = 'github'
+): OAuthAccountRecord | undefined {
   const row = getDatabase()
-    .prepare("SELECT * FROM oauth_accounts WHERE user_id = ? AND provider = 'github'")
-    .get(userId) as Record<string, unknown> | undefined;
+    .prepare('SELECT * FROM oauth_accounts WHERE user_id = ? AND provider = ?')
+    .get(userId, provider) as Record<string, unknown> | undefined;
   return toOAuthAccountRecord(row);
+}
+
+export function countOAuthAccountsForUser(userId: string): number {
+  const row = getDatabase()
+    .prepare('SELECT COUNT(*) AS count FROM oauth_accounts WHERE user_id = ?')
+    .get(userId) as { count?: number } | undefined;
+  return row?.count ?? 0;
 }
 
 export function refreshOAuthAccount(
   providerUserId: string,
   providerLogin: string,
   avatarUrl: string | null,
-  now: number
+  now: number,
+  provider: OAuthProvider = 'github'
 ): void {
   getDatabase().prepare(`
     UPDATE oauth_accounts
     SET provider_login = ?, avatar_url = ?, last_login_at = ?
-    WHERE provider = 'github' AND provider_user_id = ?
-  `).run(providerLogin, avatarUrl, now, providerUserId);
+    WHERE provider = ? AND provider_user_id = ?
+  `).run(providerLogin, avatarUrl, now, provider, providerUserId);
 }
 
 export function linkOAuthAccount(account: {
   id: string;
   userId: string;
+  provider?: OAuthProvider;
   providerUserId: string;
   providerLogin: string;
   avatarUrl: string | null;
   now: number;
 }): boolean {
+  const provider = account.provider ?? 'github';
   try {
     getDatabase().prepare(`
       INSERT INTO oauth_accounts (
         id, user_id, provider, provider_user_id, provider_login, avatar_url, created_at, last_login_at
-      ) VALUES (?, ?, 'github', ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       account.id,
       account.userId,
+      provider,
       account.providerUserId,
       account.providerLogin,
       account.avatarUrl,
@@ -464,10 +490,10 @@ export function linkOAuthAccount(account: {
   }
 }
 
-export function unlinkOAuthAccount(userId: string): boolean {
+export function unlinkOAuthAccount(userId: string, provider: OAuthProvider = 'github'): boolean {
   return getDatabase()
-    .prepare("DELETE FROM oauth_accounts WHERE user_id = ? AND provider = 'github'")
-    .run(userId).changes > 0;
+    .prepare('DELETE FROM oauth_accounts WHERE user_id = ? AND provider = ?')
+    .run(userId, provider).changes > 0;
 }
 
 export function deleteUserAccount(userId: string): boolean {
@@ -477,11 +503,12 @@ export function deleteUserAccount(userId: string): boolean {
 export function createOAuthState(state: OAuthStateRecord): void {
   getDatabase().prepare(`
     INSERT INTO oauth_states (
-      state_hash, code_verifier_enc, purpose, user_id, redirect_after, created_at, expires_at, used_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      state_hash, code_verifier_enc, provider, purpose, user_id, redirect_after, created_at, expires_at, used_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     state.stateHash,
     state.codeVerifierEnc,
+    state.provider ?? 'github',
     state.purpose,
     state.userId,
     state.redirectAfter,
@@ -491,13 +518,22 @@ export function createOAuthState(state: OAuthStateRecord): void {
   );
 }
 
-export function consumeOAuthState(stateHash: string, now: number): OAuthStateRecord | undefined {
+export function consumeOAuthState(
+  stateHash: string,
+  now: number,
+  provider?: OAuthProvider
+): OAuthStateRecord | undefined {
   const db = getDatabase();
   const consume = db.transaction(() => {
-    const row = db.prepare(`
-      SELECT * FROM oauth_states
-      WHERE state_hash = ? AND used_at IS NULL AND expires_at > ?
-    `).get(stateHash, now) as Record<string, unknown> | undefined;
+    const row = (provider
+      ? db.prepare(`
+          SELECT * FROM oauth_states
+          WHERE state_hash = ? AND provider = ? AND used_at IS NULL AND expires_at > ?
+        `).get(stateHash, provider, now)
+      : db.prepare(`
+          SELECT * FROM oauth_states
+          WHERE state_hash = ? AND used_at IS NULL AND expires_at > ?
+        `).get(stateHash, now)) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     const updated = db.prepare(`
       UPDATE oauth_states SET used_at = ?
@@ -801,12 +837,20 @@ export function listActiveSessions(
 }
 
 export function removeExpiredSessions(now = Date.now(), idleTimeoutMs = 30 * 60 * 1000): void {
-  getDatabase()
-    .prepare(`
-      UPDATE sessions SET revoked_at = ?
-      WHERE revoked_at IS NULL AND (expires_at <= ? OR last_seen_at <= ?)
-    `)
-    .run(now, now, now - idleTimeoutMs);
+  const db = getDatabase();
+  db.prepare(`
+    UPDATE sessions SET revoked_at = ?
+    WHERE revoked_at IS NULL AND (expires_at <= ? OR last_seen_at <= ?)
+  `).run(now, now, now - idleTimeoutMs);
+  pruneExpiredAuthRecords(now);
+}
+
+export function pruneExpiredAuthRecords(now = Date.now()): void {
+  const db = getDatabase();
+  const thirtyDaysAgo = now - 30 * 24 * 60 * 60 * 1000;
+  const oneDayAgo = now - 24 * 60 * 60 * 1000;
+  db.prepare('DELETE FROM sessions WHERE revoked_at IS NOT NULL AND revoked_at < ?').run(thirtyDaysAgo);
+  db.prepare('DELETE FROM oauth_states WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)').run(now, oneDayAgo);
 }
 
 export function recordAuditEvent(event: {
@@ -929,6 +973,23 @@ export function clearChats(userId: string, repositoryId?: string): number {
         .run(userId, repositoryId)
     : getDatabase().prepare('DELETE FROM chats WHERE user_id = ?').run(userId);
   return result.changes;
+}
+
+export function saveChatExchange(
+  userId: string,
+  chatId: string,
+  userMessage: NewChatMessage,
+  assistantMessage: NewChatMessage
+): { userMessage: ChatMessageRecord; assistantMessage: ChatMessageRecord } | undefined {
+  const db = getDatabase();
+  const save = db.transaction(() => {
+    const savedUser = saveChatMessage(userId, chatId, userMessage);
+    if (!savedUser) return undefined;
+    const savedAssistant = saveChatMessage(userId, chatId, assistantMessage);
+    if (!savedAssistant) return undefined;
+    return { userMessage: savedUser, assistantMessage: savedAssistant };
+  });
+  return save();
 }
 
 export function saveChatMessage(
@@ -1184,9 +1245,11 @@ export function deleteExpiredChats(now = Date.now()): number {
 export function startDailyChatRetentionCleanup(): void {
   if (chatRetentionTimer) return;
   deleteExpiredChats();
+  pruneExpiredAuthRecords();
   chatRetentionTimer = setInterval(() => {
     try {
       deleteExpiredChats();
+      pruneExpiredAuthRecords();
     } catch (error) {
       console.error(
         'Daily chat retention cleanup failed:',
@@ -1236,4 +1299,14 @@ export function consumeGeminiDailyQuota(userId: string, utcDate: string, cap: nu
     return true;
   });
   return consume();
+}
+
+export function refundGeminiDailyQuota(userId: string, utcDate: string): void {
+  getDatabase()
+    .prepare(`
+      UPDATE gemini_daily_usage
+      SET request_count = MAX(0, request_count - 1)
+      WHERE user_id = ? AND utc_date = ? AND request_count > 0
+    `)
+    .run(userId, utcDate);
 }

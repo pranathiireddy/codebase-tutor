@@ -178,7 +178,7 @@ export function DocsPage() {
         <section className="space-y-2">
           <h2 className="text-base font-semibold text-[#F3F4F6]">1. Evidence before explanations</h2>
           <p className="text-sm leading-relaxed text-[#D1D5DB]">
-            Plupus never executes imported repository code and never lets the AI invent architecture from file names alone. Static AST parsers (TypeScript Compiler API for JS/TS/TSX, indentation-aware Python parsing, YAML workflow parsing, and Dockerfile inspection) extract symbols, imports, and call graphs first. Gemini explains only the retrieved evidence and cites exact file paths and line numbers.
+            Plupus never executes imported repository code and never lets the AI invent architecture from file names alone. Static structural parsers (regex and brace-depth analysis for JS/TS/TSX, indentation-aware Python parsing, YAML workflow parsing, and Dockerfile inspection) extract symbols, imports, and call graphs first. Gemini explains only the retrieved evidence and cites exact file paths and line numbers.
           </p>
         </section>
 

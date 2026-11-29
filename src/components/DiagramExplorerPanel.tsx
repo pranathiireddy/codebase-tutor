@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -416,6 +416,9 @@ export function DiagramExplorerPanel({
         : undefined;
     if (code) {
       const { svg } = await mermaid.render(`diagram-export-${++exportRenderId}`, code);
+      if (svg.includes('aria-roledescription="error"') || svg.includes('Syntax error in text')) {
+        throw new Error('Diagram syntax could not be rendered cleanly.');
+      }
       return getSvgDimensions(svg);
     }
     return createGraphSvg(diagram);
@@ -522,12 +525,18 @@ export function DiagramExplorerPanel({
     const match = selectedGraphNodeId
       ? diagram.nodes.find((node) => node.graphNodeId === selectedGraphNodeId || node.id === selectedGraphNodeId)
       : null;
-    setSelectedNode(match ?? null);
+    setSelectedNode((prev) => {
+      if (prev?.id !== (match?.id ?? null)) {
+        setExpandedNodeDetails(null);
+      }
+      return match ?? null;
+    });
   }, [diagram, selectedGraphNodeId]);
 
-  const handleSelectNode = async (visualNode: DiagramVisualNode) => {
+  const handleSelectNode = useCallback(async (visualNode: DiagramVisualNode) => {
     setSelectedNode(visualNode);
     setSelectedEdge(null);
+    setExpandedNodeDetails(null);
     onSelectGraphNode(visualNode);
 
     try {
@@ -545,7 +554,7 @@ export function DiagramExplorerPanel({
     } catch {
       // ignore inspector fetch error
     }
-  };
+  }, [repositoryId, activeDiagramType, onSelectGraphNode]);
 
   const handleChangeDiagramType = (type: DiagramType) => {
     setSelectedNode(null);
@@ -704,11 +713,11 @@ export function DiagramExplorerPanel({
       `Shared/context: ${sharedInformation}${moreConnections}`
     );
   }, [diagram, selectedNode]);
-  const navigateSelectedNode = (direction: -1 | 1) => {
+  const navigateSelectedNode = useCallback((direction: -1 | 1) => {
     if (!diagram || selectedNodeIndex < 0) return;
     const nextNode = diagram.nodes[selectedNodeIndex + direction];
     if (nextNode) void handleSelectNode(nextNode);
-  };
+  }, [diagram, selectedNodeIndex, handleSelectNode]);
 
   useEffect(() => {
     if (!selectedNode || selectedNodeIndex < 0) return;

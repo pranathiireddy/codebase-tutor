@@ -569,6 +569,10 @@ function parseShellFunctions(filePath: string, content: string, language: string
   return symbols;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function parseWorkflowYaml(filePath: string, content: string): WorkflowJobSpec[] {
   const jobs: WorkflowJobSpec[] = [];
   try {
@@ -588,7 +592,7 @@ function parseWorkflowYaml(filePath: string, content: string): WorkflowJobSpec[]
     const lines = content.split('\n');
     for (const [jobId, jobObj] of Object.entries(rawJobs)) {
       if (!jobObj || typeof jobObj !== 'object') continue;
-      const lineIdx = lines.findIndex((l) => new RegExp(`^\\s*${jobId}\\s*:`).test(l));
+      const lineIdx = lines.findIndex((l) => new RegExp(`^\\s*${escapeRegExp(jobId)}\\s*:`).test(l));
       const startLine = lineIdx >= 0 ? lineIdx + 1 : 1;
 
       const needsRaw = jobObj.needs;
@@ -653,7 +657,7 @@ function parseDeploymentFiles(filePath: string, content: string): DeploymentUnit
       const services = (parsed?.services ?? {}) as Record<string, Record<string, unknown>>;
       for (const [svcName, svc] of Object.entries(services)) {
         if (!svc || typeof svc !== 'object') continue;
-        const lineIdx = lines.findIndex((l) => new RegExp(`^\\s*${svcName}\\s*:`).test(l));
+        const lineIdx = lines.findIndex((l) => new RegExp(`^\\s*${escapeRegExp(svcName)}\\s*:`).test(l));
         const img = typeof svc.image === 'string' ? svc.image : typeof svc.build === 'string' ? `build:${svc.build}` : undefined;
         const isDb = /postgres|mysql|mongo|redis|sqlite|mariadb|db/i.test(`${svcName} ${img ?? ''}`);
         const isProxy = /nginx|traefik|caddy|haproxy|proxy/i.test(`${svcName} ${img ?? ''}`);
