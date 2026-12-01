@@ -354,7 +354,7 @@ export function LandingPage() {
           </section>
         </main>
       ) : (
-      <main className="mx-auto max-w-[1200px] px-6 py-16 space-y-20">
+      <main className="mx-auto max-w-[1200px] px-6 pt-6 pb-10 space-y-12">
         {/* Hero + Importer */}
         <section className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-start">
           <div className="lg:col-span-7 space-y-6">

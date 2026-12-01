@@ -9,6 +9,7 @@ import { ChatPanel } from '../src/components/ChatPanel';
 import { InterviewPanel } from '../src/components/InterviewPanel';
 import { MermaidDiagram } from '../src/components/MermaidDiagram';
 import { DiagramExplorerPanel } from '../src/components/DiagramExplorerPanel';
+import { FileExplorerPanel } from '../src/components/FileExplorerPanel';
 import { OverviewWalkthroughPanel } from '../src/components/OverviewWalkthroughPanel';
 import { LandingPage } from '../src/pages/LandingPage';
 import { LoginPage } from '../src/pages/AuthPages';
@@ -796,5 +797,62 @@ describe('Frontend component and UI flow tests', () => {
     // Clicking empty pane clears selection and un-dims all nodes
     fireEvent.click(screen.getByTestId('mock-rf-pane'));
     expect(otherWrapper.firstElementChild).toHaveAttribute('data-dimmed', 'false');
+  });
+
+  it('FileExplorerPanel auto-expands ancestor folders and highlights selected nested file', async () => {
+    const tree = [
+      {
+        name: '.opencode',
+        path: '.opencode',
+        type: 'tree' as const,
+        children: [
+          {
+            name: 'plugins',
+            path: '.opencode/plugins',
+            type: 'tree' as const,
+            children: [
+              {
+                name: 'ponytail.mjs',
+                path: '.opencode/plugins/ponytail.mjs',
+                type: 'blob' as const,
+                role: 'entry_point' as const,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    render(
+      <FileExplorerPanel
+        onCollapse={vi.fn()}
+        tree={tree}
+        filesMeta={[
+          {
+            path: '.opencode/plugins/ponytail.mjs',
+            name: 'ponytail.mjs',
+            size: 1024,
+            language: 'JavaScript',
+            role: 'entry_point',
+            summary: 'Plugin entry',
+            lineCount: 100,
+            isEntryPoint: true,
+            imports: [],
+            exports: [],
+            symbolIds: [],
+          },
+        ]}
+        selectedFilePath=".opencode/plugins/ponytail.mjs"
+        exploredItemIds={new Set()}
+        exploredCount={0}
+        onSelectFile={vi.fn()}
+        incomingDeps={[]}
+        outgoingDeps={[]}
+      />
+    );
+
+    const fileBtn = await screen.findByTitle('.opencode/plugins/ponytail.mjs');
+    expect(fileBtn).toBeInTheDocument();
+    expect(fileBtn.className).toContain('bg-sky-500/15');
   });
 });

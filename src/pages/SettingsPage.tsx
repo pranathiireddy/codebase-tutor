@@ -655,31 +655,13 @@ export function SettingsPage() {
   return (
     <div className="min-h-screen bg-[#0B0D10] text-[#E6E9EF]">
       <TopNav />
-      <main className="mx-auto max-w-2xl px-6 py-14 space-y-8">
+      <main className="mx-auto max-w-2xl px-6 pt-6 pb-10 space-y-8">
         <header className="border-b border-[#232832] pb-5">
           <h1 className="text-2xl font-bold text-[#F9FAFB]">Workspace Settings</h1>
           <p className="mt-1 text-xs text-[#9CA3AF]">
             Manage encrypted server-side API keys, code viewer typography, and analysis cache.
           </p>
         </header>
-
-        {user && (
-          <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#232832] bg-[#111419] p-4 text-xs">
-            <div className="space-y-1">
-              <div className="font-semibold text-[#F3F4F6]">{user.name}</div>
-              <div className="text-[#9CA3AF]">{user.email} · {user.role}</div>
-            </div>
-            <button
-              type="button"
-              disabled={signingOut}
-              onClick={() => void handleSignOut()}
-              className="inline-flex items-center gap-1.5 rounded border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5 text-sky-400" />
-              <span>{signingOut ? 'Signing out...' : 'Sign out'}</span>
-            </button>
-          </section>
-        )}
 
         <section className="space-y-5 rounded-xl border border-[#232832] bg-[#111419] p-6">
           <div className="border-b border-[#232832] pb-4">
@@ -873,145 +855,6 @@ export function SettingsPage() {
               <p className="mt-1 text-[11px] leading-relaxed text-[#9CA3AF]">
                 Keys are encrypted on the server and never returned to your browser. Leave a field blank to keep its saved value; enter a replacement to update it.
               </p>
-            </div>
-          </div>
-
-          <div className="flex items-start gap-2.5 rounded-lg border border-[#232832] bg-[#0B0D10] px-3.5 py-2.5 text-[11px] text-[#9CA3AF]">
-            <ShieldCheck className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
-            <div>
-              Saved credentials are encrypted and used only by the server for requests on your behalf.
-              {serverStatus && (
-                <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-[#6B7280]">
-                  <span>
-                    Server Gemini fallback:{' '}
-                    <span
-                      className={
-                        serverStatus.hasServerGeminiKey
-                          ? 'text-emerald-400'
-                          : 'text-amber-400'
-                      }
-                    >
-                      {serverStatus.serverGeminiRejected
-                        ? 'Restricted (enter your own key below)'
-                        : serverStatus.hasServerGeminiKey
-                          ? 'Configured'
-                          : 'Not set'}
-                    </span>
-                  </span>
-                  <span>
-                    Server GitHub token:{' '}
-                    <span className={serverStatus.hasServerGithubToken ? 'text-emerald-400' : 'text-[#9CA3AF]'}>
-                      {serverStatus.hasServerGithubToken ? 'Configured' : 'Public only (60 req/hr)'}
-                    </span>
-                  </span>
-                  {serverStatus.encryptionConfigured === false && (
-                    <span className="text-rose-400">
-                      APP_ENCRYPTION_KEY is not set; saving credentials is disabled.
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {serverStatus?.geminiQuota && (
-            <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3.5 space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-[#F3F4F6]">Gemini Credits &amp; Quota Status</span>
-                  <span
-                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                      serverStatus.geminiQuota.status === 'ok'
-                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                        : serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
-                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-400'
-                          : 'border-[#232832] bg-[#161A21] text-[#9CA3AF]'
-                    }`}
-                  >
-                    {serverStatus.geminiQuota.status === 'ok'
-                      ? 'Active'
-                      : serverStatus.geminiQuota.status === 'exhausted'
-                        ? 'Out of Credits / Quota Exhausted (429)'
-                        : serverStatus.geminiQuota.status === 'rejected'
-                          ? 'Key Rejected'
-                          : serverStatus.geminiQuota.status === 'unconfigured'
-                            ? 'Not Configured'
-                            : 'Not Checked Yet'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={checkingQuota}
-                    onClick={() => void handleCheckGeminiQuota()}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-2.5 py-1 text-[11px] font-medium text-[#E6E9EF] hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-50 cursor-pointer"
-                  >
-                    {checkingQuota && <Loader2 className="h-3 w-3 animate-spin" />}
-                    <span>{checkingQuota ? 'Checking...' : 'Check Credits / Quota'}</span>
-                  </button>
-                  <a
-                    href="https://aistudio.google.com/usage"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] text-sky-400 underline underline-offset-2 hover:text-sky-300"
-                  >
-                    AI Studio Usage
-                  </a>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9CA3AF]">
-                <span>
-                  Active key:{' '}
-                  <strong className="text-[#D1D5DB]">
-                    {serverStatus.geminiQuota.keySource === 'user'
-                      ? 'Your Personal Gemini Key'
-                      : serverStatus.geminiQuota.keySource === 'server'
-                        ? 'Server Shared Key'
-                        : 'None'}
-                  </strong>
-                </span>
-                {serverStatus.geminiQuota.keySource === 'server' && (
-                  <span className="font-mono tabular-nums">
-                    Daily server usage: {serverStatus.geminiQuota.serverDailyUsed}/{serverStatus.geminiQuota.serverDailyCap}
-                  </span>
-                )}
-              </div>
-
-              {(quotaCheckNote || serverStatus.geminiQuota.message) && (
-                <p
-                  className={`text-[11px] ${
-                    serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
-                      ? 'text-rose-300'
-                      : 'text-[#9CA3AF]'
-                  }`}
-                >
-                  {quotaCheckNote ?? serverStatus.geminiQuota.message}
-                </p>
-              )}
-            </div>
-          )}
-
-          <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3 text-[11px] text-[#9CA3AF]">
-            <div className="mb-2 font-medium text-[#D1D5DB]">
-              {keysLoading ? 'Loading saved credentials...' : 'Saved credentials'}
-            </div>
-            {!keysLoading && savedKeys.length === 0 && <div>No custom credentials saved.</div>}
-            <div className="space-y-1">
-              {savedKeys.map((key) => (
-                <div key={key.provider} className="flex items-center justify-between gap-3">
-                  <span>
-                    {key.provider === 'github_owner'
-                      ? 'Default GitHub owner'
-                      : key.provider === 'github'
-                        ? 'GitHub token'
-                        : 'Gemini key'}
-                  </span>
-                  <span className="font-mono text-[#D1D5DB]">
-                    ...{key.last4}{key.provider === 'gemini' && key.model ? ` · ${key.model}` : ''}
-                  </span>
-                </div>
-              ))}
             </div>
           </div>
 
@@ -1219,6 +1062,145 @@ export function SettingsPage() {
               </button>
             </div>
           </form>
+
+          <div className="flex items-start gap-2.5 rounded-lg border border-[#232832] bg-[#0B0D10] px-3.5 py-2.5 text-[11px] text-[#9CA3AF]">
+            <ShieldCheck className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
+            <div>
+              Saved credentials are encrypted and used only by the server for requests on your behalf.
+              {serverStatus && (
+                <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-[#6B7280]">
+                  <span>
+                    Server Gemini fallback:{' '}
+                    <span
+                      className={
+                        serverStatus.hasServerGeminiKey
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'
+                      }
+                    >
+                      {serverStatus.serverGeminiRejected
+                        ? 'Restricted (enter your own key below)'
+                        : serverStatus.hasServerGeminiKey
+                          ? 'Configured'
+                          : 'Not set'}
+                    </span>
+                  </span>
+                  <span>
+                    Server GitHub token:{' '}
+                    <span className={serverStatus.hasServerGithubToken ? 'text-emerald-400' : 'text-[#9CA3AF]'}>
+                      {serverStatus.hasServerGithubToken ? 'Configured' : 'Public only (60 req/hr)'}
+                    </span>
+                  </span>
+                  {serverStatus.encryptionConfigured === false && (
+                    <span className="text-rose-400">
+                      APP_ENCRYPTION_KEY is not set; saving credentials is disabled.
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {serverStatus?.geminiQuota && (
+            <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-[#F3F4F6]">Gemini Credits &amp; Quota Status</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      serverStatus.geminiQuota.status === 'ok'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                        : serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+                          : 'border-[#232832] bg-[#161A21] text-[#9CA3AF]'
+                    }`}
+                  >
+                    {serverStatus.geminiQuota.status === 'ok'
+                      ? 'Active'
+                      : serverStatus.geminiQuota.status === 'exhausted'
+                        ? 'Out of Credits / Quota Exhausted (429)'
+                        : serverStatus.geminiQuota.status === 'rejected'
+                          ? 'Key Rejected'
+                          : serverStatus.geminiQuota.status === 'unconfigured'
+                            ? 'Not Configured'
+                            : 'Not Checked Yet'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={checkingQuota}
+                    onClick={() => void handleCheckGeminiQuota()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-2.5 py-1 text-[11px] font-medium text-[#E6E9EF] hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-50 cursor-pointer"
+                  >
+                    {checkingQuota && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>{checkingQuota ? 'Checking...' : 'Check Credits / Quota'}</span>
+                  </button>
+                  <a
+                    href="https://aistudio.google.com/usage"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] text-sky-400 underline underline-offset-2 hover:text-sky-300"
+                  >
+                    AI Studio Usage
+                  </a>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9CA3AF]">
+                <span>
+                  Active key:{' '}
+                  <strong className="text-[#D1D5DB]">
+                    {serverStatus.geminiQuota.keySource === 'user'
+                      ? 'Your Personal Gemini Key'
+                      : serverStatus.geminiQuota.keySource === 'server'
+                        ? 'Server Shared Key'
+                        : 'None'}
+                  </strong>
+                </span>
+                {serverStatus.geminiQuota.keySource === 'server' && (
+                  <span className="font-mono tabular-nums">
+                    Daily server usage: {serverStatus.geminiQuota.serverDailyUsed}/{serverStatus.geminiQuota.serverDailyCap}
+                  </span>
+                )}
+              </div>
+
+              {(quotaCheckNote || serverStatus.geminiQuota.message) && (
+                <p
+                  className={`text-[11px] ${
+                    serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
+                      ? 'text-rose-300'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  {quotaCheckNote ?? serverStatus.geminiQuota.message}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3 text-[11px] text-[#9CA3AF]">
+            <div className="mb-2 font-medium text-[#D1D5DB]">
+              {keysLoading ? 'Loading saved credentials...' : 'Saved credentials'}
+            </div>
+            {!keysLoading && savedKeys.length === 0 && <div>No custom credentials saved.</div>}
+            <div className="space-y-1">
+              {savedKeys.map((key) => (
+                <div key={key.provider} className="flex items-center justify-between gap-3">
+                  <span>
+                    {key.provider === 'github_owner'
+                      ? 'Default GitHub owner'
+                      : key.provider === 'github'
+                        ? 'GitHub token'
+                        : 'Gemini key'}
+                  </span>
+                  <span className="font-mono text-[#D1D5DB]">
+                    ...{key.last4}{key.provider === 'gemini' && key.model ? ` · ${key.model}` : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </section>
 
         {/* Workspace Display & Cache Settings */}
@@ -1441,6 +1423,24 @@ export function SettingsPage() {
             </div>
           )}
         </section>
+
+        {user && (
+          <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#232832] bg-[#111419] p-4 text-xs">
+            <div className="space-y-1">
+              <div className="font-semibold text-[#F3F4F6]">{user.name}</div>
+              <div className="text-[#9CA3AF]">{user.email} · {user.role}</div>
+            </div>
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              className="inline-flex items-center gap-1.5 rounded border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5 text-sky-400" />
+              <span>{signingOut ? 'Signing out...' : 'Sign out'}</span>
+            </button>
+          </section>
+        )}
 
         {/* Account Actions */}
         <section className="space-y-4 rounded-xl border border-rose-500/30 bg-[#111419] p-6">

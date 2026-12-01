@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -120,13 +120,14 @@ function TreeBranch({
   return (
     <button
       type="button"
+      data-file-path={node.path}
       onClick={() => onSelectFile(node.path)}
       style={{ paddingLeft: `${depth * 12 + 24}px` }}
       title={node.path}
-      className={`mx-1.5 flex w-[calc(100%-0.75rem)] items-center justify-between gap-2 rounded-lg py-1 pr-2 text-left text-xs transition-colors cursor-pointer ${
+      className={`mx-1.5 flex w-[calc(100%-0.75rem)] items-center justify-between gap-2 rounded-lg border py-1 pr-2 text-left text-xs transition-colors cursor-pointer ${
         isSelected
-          ? 'bg-sky-500/15 text-sky-200 font-medium'
-          : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
+          ? 'border-sky-500/40 bg-sky-500/15 text-sky-200 font-medium'
+          : 'border-transparent text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
       }`}
     >
       <span className="flex items-center gap-1.5 min-w-0">
@@ -160,6 +161,7 @@ export function FileExplorerPanel({
 }: FileExplorerPanelProps) {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | FileRole>('all');
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     tree.forEach((n) => {
@@ -181,6 +183,38 @@ export function FileExplorerPanel({
       return next;
     });
   }, [tree]);
+
+  // Auto-expand ancestor folders and scroll the selected file into view (e.g. when clicking a diagram node)
+  useEffect(() => {
+    if (!selectedFilePath) return;
+    const parts = selectedFilePath.split('/');
+    if (parts.length > 1) {
+      setExpandedDirs((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (let i = 1; i < parts.length; i += 1) {
+          const ancestor = parts.slice(0, i).join('/');
+          if (!next.has(ancestor)) {
+            next.add(ancestor);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const container = listScrollRef.current;
+      if (!container) return;
+      const buttons = container.querySelectorAll<HTMLButtonElement>('button[data-file-path]');
+      for (const btn of buttons) {
+        if (btn.dataset.filePath === selectedFilePath) {
+          btn.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+          break;
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedFilePath]);
 
   const selectedMeta = useMemo(
     () => filesMeta.find((f) => f.path === selectedFilePath) ?? null,
@@ -267,7 +301,7 @@ export function FileExplorerPanel({
       </div>
 
       {/* Tree or Filtered Flat List */}
-      <div className="flex-1 overflow-y-auto py-1.5">
+      <div ref={listScrollRef} className="flex-1 overflow-y-auto py-1.5">
         {filteredList ? (
           filteredList.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-[#6B7280]">
@@ -281,9 +315,12 @@ export function FileExplorerPanel({
                 <button
                   key={f.path}
                   type="button"
+                  data-file-path={f.path}
                   onClick={() => onSelectFile(f.path)}
-                  className={`mx-1.5 flex w-[calc(100%-0.75rem)] flex-col gap-0.5 rounded-lg px-3 py-1.5 text-left transition-colors cursor-pointer ${
-                    isSel ? 'bg-sky-500/15 text-sky-200' : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
+                  className={`mx-1.5 flex w-[calc(100%-0.75rem)] flex-col gap-0.5 rounded-lg border px-3 py-1.5 text-left transition-colors cursor-pointer ${
+                    isSel
+                      ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                      : 'border-transparent text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
