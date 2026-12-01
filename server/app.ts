@@ -203,6 +203,13 @@ export function createApp(): express.Express {
   if (config.trustProxy !== false) {
     app.set('trust proxy', config.trustProxy);
   }
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestId = req.get('X-Request-Id')?.slice(0, 64) || crypto.randomUUID();
     const startedAt = Date.now();
@@ -325,6 +332,24 @@ export function createApp(): express.Express {
     legacyHeaders: false,
     message: { error: 'Too many GitHub sign-in attempts. Try again later.' },
   });
+  const analyzeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (_req, res) => `analyze:${getRequestUser(res)?.id ?? 'anonymous'}`,
+    message: { error: 'Too many repository analysis requests. Please wait a few minutes.' },
+  });
+  const aiAndKeyLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (_req, res) => `ai:${getRequestUser(res)?.id ?? 'anonymous'}`,
+    message: { error: 'Too many AI or credential test requests. Please slow down.' },
+  });
+  // Synchronous per-user reservation prevents concurrent analyze requests from bypassing FREE_CUSTOM_REPO_LIMIT.
+  const pendingAnalyzeReposByUser = new Map<string, Set<string>>();
   const githubCallbackLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 30,
@@ -1154,7 +1179,7 @@ app.get('/api/settings/status', requireAuth, (_req: Request, res: Response) => {
   });
 });
 
-app.post('/api/settings/gemini/quota-check', requireAuth, async (_req: Request, res: Response) => {
+app.post('/api/settings/gemini/quota-check', requireAuth, aiAndKeyLimiter, async (_req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const decryptedUserKey = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
@@ -1192,7 +1217,7 @@ app.get('/api/settings/keys', requireAuth, (_req: Request, res: Response) => {
   res.json({ keys: listUserApiKeys(user.id) });
 });
 
-app.post('/api/settings/keys/:provider/test', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/settings/keys/:provider/test', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const provider = parseUserKeyProvider(String(req.params.provider));
   const user = getRequestUser(res)!;
   const body = req.body as { value?: unknown; model?: unknown };
@@ -1289,13 +1314,14 @@ app.patch('/api/settings/keys/gemini', requireAuth, (req: Request, res: Response
   res.json({ ok: true });
 });
 
-app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/repositories/analyze', requireAuth, analyzeLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const { url, forceRefresh } = req.body as { url?: string; forceRefresh?: boolean };
   if (!url || typeof url !== 'string') {
     res.status(400).json({ error: 'Repository URL is required.' });
     return;
   }
+  let reservedRepoId: string | null = null;
   try {
     const defaultOwner = getUserKey(user.id, 'github_owner');
     const repositoryInput =
@@ -1306,6 +1332,10 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
     if (!isFeaturedDemoRepo) {
       const targetRepoId = `${user.id}__${canonicalId}`;
       const customRepoIds = getUserCustomRepositoryIds(user.id);
+      const pending = pendingAnalyzeReposByUser.get(user.id);
+      if (pending) {
+        for (const pendingId of pending) customRepoIds.add(pendingId);
+      }
       if (!customRepoIds.has(targetRepoId) && customRepoIds.size >= FREE_CUSTOM_REPO_LIMIT) {
         res.status(403).json({
           error:
@@ -1325,6 +1355,10 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
         });
         return;
       }
+      const nextPending = pending ?? new Set<string>();
+      nextPending.add(targetRepoId);
+      pendingAnalyzeReposByUser.set(user.id, nextPending);
+      reservedRepoId = targetRepoId;
     }
     const userGitHubToken = getUserKey(user.id, 'github');
     let githubToken = userGitHubToken;
@@ -1336,7 +1370,7 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
       );
     }
     const record = await startRepositoryAnalysis(repositoryInput, {
-      forceRefresh: Boolean(forceRefresh),
+      forceRefresh: Boolean(forceRefresh) && !isFeaturedDemoRepo,
       githubToken,
       userId: user.id,
     });
@@ -1348,6 +1382,14 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
     res.status(status).json({
       error: err instanceof Error ? err.message : 'Invalid repository URL.',
     });
+  } finally {
+    if (reservedRepoId) {
+      const pending = pendingAnalyzeReposByUser.get(user.id);
+      if (pending) {
+        pending.delete(reservedRepoId);
+        if (pending.size === 0) pendingAnalyzeReposByUser.delete(user.id);
+      }
+    }
   }
 });
 
@@ -2025,7 +2067,7 @@ function finalizeChatExchange(
   );
 }
 
-app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/chats/:chatId/messages', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const prepared = await prepareChatMessageTurn(req, res);
   if (!prepared) return;
 
@@ -2061,7 +2103,7 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
   }
 });
 
-app.post('/api/chats/:chatId/messages/stream', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/chats/:chatId/messages/stream', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const prepared = await prepareChatMessageTurn(req, res);
   if (!prepared) return;
 
@@ -2122,7 +2164,7 @@ app.post('/api/chats/:chatId/messages/stream', requireAuth, async (req: Request,
 
 // Stateless Interview Q&A Bank answer generation: zero server-side persistence on the free plan.
 // shortcut: free Q&A sessions are ephemeral in client memory; add DB persistence gated on subscription tier when Premium launches.
-app.post('/api/repositories/:id/interview-qa/answer', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/repositories/:id/interview-qa/answer', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const repositoryId = String(req.params.id);
   const body = req.body as Record<string, unknown> | null;
@@ -2192,7 +2234,7 @@ app.get('/api/repositories/:id/interviews', requireAuth, (req: Request, res: Res
   res.json({ sessions: listInterviewSessionsForRepository(user.id, repositoryId) });
 });
 
-app.post('/api/interviews', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const body = req.body as {
     repositoryId?: string;
@@ -2295,7 +2337,7 @@ app.get('/api/chats/:chatId/interview', requireAuth, (req: Request, res: Respons
   res.json({ session });
 });
 
-app.post('/api/interviews/:chatId/answer', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/interviews/:chatId/answer', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const chatId = String(req.params.chatId);
   const { answer } = req.body as { answer?: string };
@@ -2404,7 +2446,7 @@ app.post('/api/interviews/:chatId/answer', requireAuth, async (req: Request, res
   }
 });
 
-app.post('/api/interviews/:chatId/grade', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/interviews/:chatId/grade', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const chatId = String(req.params.chatId);
   const session = getInterviewSessionByChatId(user.id, chatId);
@@ -2494,7 +2536,7 @@ app.get('/api/repositories/:id/wiki/:chapterId', optionalAuth, (req: Request, re
   res.json(result);
 });
 
-app.post('/api/repositories/:id/wiki/:chapterId/generate', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/repositories/:id/wiki/:chapterId/generate', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const chapterId = String(req.params.chapterId);
   const user = getRequestUser(res)!;
@@ -2545,7 +2587,7 @@ app.post('/api/repositories/:id/wiki/:chapterId/generate', requireAuth, async (r
   }
 });
 
-app.post('/api/tts', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/tts', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const { text } = req.body as { text?: string };
   if (!text || typeof text !== 'string' || !text.trim()) {
