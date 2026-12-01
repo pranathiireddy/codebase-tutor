@@ -29,6 +29,10 @@ const configSchema = z.object({
   GITHUB_AUTH_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
   GITHUB_API_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
   GITHUB_ARCHIVE_TIMEOUT_MS: z.coerce.number().int().positive().default(45000),
+  MAX_REPOS_IN_RAM: z.coerce.number().int().min(1).max(50).optional(),
+  SUPABASE_URL: optionalTrimmedString,
+  SUPABASE_SERVICE_ROLE_KEY: optionalTrimmedString,
+  SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default('repo-snapshots'),
   ALLOW_SERVER_KEY: booleanFromEnv,
   SERVER_KEY_DAILY_CAP: z.coerce.number().int().positive().default(50),
   APP_ENCRYPTION_KEY: z.preprocess(
@@ -118,6 +122,10 @@ function validateConfiguredUri(name: string, value: string | undefined): void {
 validateConfiguredUri('GITHUB_REDIRECT_URI', env.GITHUB_REDIRECT_URI);
 validateConfiguredUri('GOOGLE_REDIRECT_URI', env.GOOGLE_REDIRECT_URI);
 validateConfiguredUri('GITHUB_APP_SETUP_URI', env.GITHUB_APP_SETUP_URI);
+validateConfiguredUri('SUPABASE_URL', env.SUPABASE_URL);
+
+const maxReposInRam = env.MAX_REPOS_IN_RAM ?? (env.NODE_ENV === 'production' ? 4 : 20);
+const supabaseStorageConfigured = Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY);
 
 if (env.GITHUB_REDIRECT_URI) {
   const redirectUri = new URL(env.GITHUB_REDIRECT_URI);
@@ -208,6 +216,11 @@ export const config = Object.freeze({
   githubAuthTimeoutMs: env.GITHUB_AUTH_TIMEOUT_MS,
   githubApiTimeoutMs: env.GITHUB_API_TIMEOUT_MS,
   githubArchiveTimeoutMs: env.GITHUB_ARCHIVE_TIMEOUT_MS,
+  maxReposInRam,
+  supabaseUrl: env.SUPABASE_URL?.replace(/\/+$/, ''),
+  supabaseServiceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
+  supabaseStorageBucket: env.SUPABASE_STORAGE_BUCKET,
+  supabaseStorageConfigured,
   allowServerKey: env.ALLOW_SERVER_KEY,
   serverKeyDailyCap: env.SERVER_KEY_DAILY_CAP,
   appEncryptionKey: env.APP_ENCRYPTION_KEY,

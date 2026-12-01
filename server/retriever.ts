@@ -299,13 +299,32 @@ export function selectInterviewEvidence(
   const codeFiles = repo.analysis.filesMeta.filter(
     (f) => f.role !== 'asset' && f.role !== 'documentation' && f.lineCount > 0 && Boolean(repo.analysis.fileContents[f.path])
   );
-  const rolePriority: Record<InterviewFocus, string[]> = {
-    architecture: ['entry_point', 'backend', 'api_route', 'service', 'frontend', 'component'],
+  const rolePriority: Partial<Record<InterviewFocus, string[]>> = {
+    mixed: ['entry_point', 'api_route', 'backend', 'service', 'database', 'frontend', 'component'],
+    orientation: ['entry_point', 'backend', 'frontend', 'service', 'component'],
+    functions_and_classes: ['service', 'backend', 'component', 'entry_point', 'api_route'],
+    request_and_data_flow: ['api_route', 'backend', 'service', 'database', 'entry_point'],
+    database_and_data: ['database', 'backend', 'service', 'api_route', 'entry_point'],
+    auth_and_security: ['backend', 'api_route', 'service', 'config', 'entry_point'],
+    error_handling_and_logging: ['api_route', 'backend', 'service', 'entry_point', 'component'],
+    config_and_environment: ['config', 'infrastructure', 'entry_point', 'backend'],
+    dependencies_and_libraries: ['config', 'entry_point', 'backend', 'frontend', 'service'],
+    performance: ['backend', 'database', 'service', 'api_route', 'frontend'],
+    concurrency_and_async: ['backend', 'service', 'api_route', 'database', 'entry_point'],
+    testing: ['test', 'service', 'api_route', 'backend', 'component'],
     debugging: ['api_route', 'service', 'backend', 'component', 'entry_point'],
+    refactoring_and_quality: ['service', 'backend', 'component', 'api_route', 'entry_point'],
+    adding_features: ['api_route', 'service', 'backend', 'component', 'frontend'],
+    architecture_and_design: ['entry_point', 'backend', 'api_route', 'service', 'frontend', 'component'],
+    diagrams: ['entry_point', 'backend', 'api_route', 'service', 'database', 'frontend'],
+    deployment_and_operations: ['infrastructure', 'config', 'entry_point', 'backend'],
+    learning_mode: ['entry_point', 'service', 'component', 'backend', 'frontend'],
+    interview_bridge: ['entry_point', 'backend', 'api_route', 'service', 'database', 'frontend'],
+    architecture: ['entry_point', 'backend', 'api_route', 'service', 'frontend', 'component'],
     scaling: ['backend', 'database', 'service', 'api_route', 'infrastructure', 'entry_point'],
     walkthrough: ['entry_point', 'frontend', 'backend', 'service', 'component'],
   };
-  const preferredRoles = rolePriority[focus];
+  const preferredRoles = rolePriority[focus] ?? ['entry_point', 'backend', 'api_route', 'service', 'frontend', 'component'];
 
   let pickedPaths: string[] = [];
   if (existingFocusFiles && existingFocusFiles.length > 0) {

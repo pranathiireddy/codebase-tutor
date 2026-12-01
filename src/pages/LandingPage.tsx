@@ -35,6 +35,7 @@ export function LandingPage() {
 
   const [repoUrl, setRepoUrl] = useState('');
   const [repositories, setRepositories] = useState<RepositoryRecord[]>([]);
+  const [repoLimit, setRepoLimit] = useState<{ used: number; limit: number; reached: boolean } | null>(null);
   const [activeImport, setActiveImport] = useState<RepositoryRecord | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -85,8 +86,12 @@ export function LandingPage() {
     try {
       const res = await apiFetch('/api/repositories');
       if (res.ok) {
-        const json = await safeJson<{ repositories: RepositoryRecord[] }>(res);
+        const json = await safeJson<{
+          repositories: RepositoryRecord[];
+          repoLimit?: { used: number; limit: number; reached: boolean };
+        }>(res);
         setRepositories(json.repositories);
+        setRepoLimit(json.repoLimit ?? null);
       }
     } catch {
       // ignore transient error
@@ -294,6 +299,10 @@ export function LandingPage() {
 
   const ponytail = repositories.find((r) => r.isFeaturedDemo);
   const otherRepos = repositories.filter((r) => !r.isFeaturedDemo);
+  const freeRepoUsed = repoLimit?.used ?? otherRepos.filter((r) => r.stage !== 'error').length;
+  const freeRepoLimit = repoLimit?.limit ?? 1;
+  const repoLimitReached = repoLimit?.reached ?? freeRepoUsed >= freeRepoLimit;
+  const importLockedByLimit = repoLimitReached && otherRepos.length > 0;
 
   const currentStageIndex = activeImport
     ? STAGE_STEPS.findIndex((s) => s.stage === activeImport.stage)
@@ -423,21 +432,40 @@ export function LandingPage() {
           {/* Right Column: Repository Importer + Mandatory Google API & GitHub Setup */}
           <div className="lg:col-span-5 space-y-5">
           <div className="rounded-xl border border-[#232832] bg-[#111419] p-6 space-y-4">
-            <div>
-              <h2 className="text-sm font-semibold text-[#F3F4F6]">Import a GitHub repository</h2>
-              <p className="mt-1 text-xs text-[#9CA3AF]">
-                Static analysis runs safely on the server without executing repository code.
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#F3F4F6]">Import a GitHub repository</h2>
+                <p className="mt-1 text-xs text-[#9CA3AF]">
+                  Static analysis runs safely on the server without executing repository code.
+                </p>
+              </div>
+              <span
+                className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                  repoLimitReached
+                    ? 'border-[#323947] bg-[#141820] text-[#E6E9EF]'
+                    : 'border-sky-500/30 bg-sky-500/10 text-sky-400'
+                }`}
+              >
+                {freeRepoUsed}/{freeRepoLimit} free repo
+              </span>
             </div>
 
-            {!keysLoading && !savedGeminiLast4 && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-400">
-                <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            {repoLimitReached ? (
+              <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-[#E6E9EF]">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-400" />
+                <span>
+                  Free plan includes 1 custom repository ({freeRepoUsed}/{freeRepoLimit} used). Open your imported
+                  repository or explore the Ponytail demo — subscriptions for more repositories are coming soon.
+                </span>
+              </div>
+            ) : !keysLoading && !savedGeminiLast4 ? (
+              <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-[#E6E9EF]">
+                <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-400" />
                 <span>
                   A Google Gemini API key is required before analyzing a new repository. Set it up directly below.
                 </span>
               </div>
-            )}
+            ) : null}
 
             <form onSubmit={handleAnalyzeSubmit} className="space-y-3">
               <div>
@@ -450,15 +478,19 @@ export function LandingPage() {
                   type="text"
                   value={repoUrl}
                   onChange={(e) => setRepoUrl(e.target.value)}
-                  disabled={!user}
-                  placeholder="https://github.com/username/repository or owner/repository"
-                  className="w-full rounded-md border border-[#232832] bg-[#0B0D10] px-3.5 py-2.5 font-mono text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:border-sky-500 focus:outline-none"
+                  disabled={!user || importLockedByLimit}
+                  placeholder={
+                    importLockedByLimit
+                      ? 'Free 1-repo limit reached — subscriptions coming soon'
+                      : 'https://github.com/username/repository or owner/repository'
+                  }
+                  className="w-full rounded-md border border-[#232832] bg-[#0B0D10] px-3.5 py-2.5 font-mono text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:border-sky-500 focus:outline-none disabled:opacity-50"
                 />
               </div>
 
               <button
                 type="submit"
-                disabled={submitting || keysLoading || !savedGeminiLast4}
+                disabled={submitting || keysLoading || importLockedByLimit || !savedGeminiLast4}
                 className="flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-4 py-2.5 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 {submitting ? (
@@ -466,6 +498,8 @@ export function LandingPage() {
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     <span>Starting analysis...</span>
                   </>
+                ) : importLockedByLimit ? (
+                  <span>Free Limit Reached (1/1) · Subscriptions Coming Soon</span>
                 ) : !savedGeminiLast4 && !keysLoading ? (
                   <span>Add Gemini API Key Below to Analyze</span>
                 ) : (
@@ -574,7 +608,7 @@ export function LandingPage() {
                     Saved (...{savedGeminiLast4})
                   </span>
                 ) : (
-                  <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400">
+                  <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-400">
                     Required
                   </span>
                 )}

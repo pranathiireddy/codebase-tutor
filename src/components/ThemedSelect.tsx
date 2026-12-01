@@ -126,7 +126,7 @@ export function ThemedSelect({
         aria-controls={open ? listboxId : undefined}
         onClick={handleToggle}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex w-full items-center justify-between gap-2 rounded-md border border-[#9ec6dc] bg-gradient-to-br from-[#dff1fa]/90 to-[#c3e2f2]/85 backdrop-blur-xl text-left text-[#132834] shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_2px_10px_rgba(42,88,112,0.1)] transition-colors hover:border-[#7fb8d4] focus:border-[#5aa4c8] focus:outline-none dark:border-white/15 dark:from-[#161619]/95 dark:to-[#111114]/95 dark:text-white dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_4px_14px_rgba(0,0,0,0.5)] dark:hover:border-white/30 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${buttonClassName}`}
+        className={`flex w-full items-center justify-between gap-2 rounded-md border border-[#9ec6dc] bg-gradient-to-br from-[#dff1fa]/90 to-[#c3e2f2]/85 backdrop-blur-xl text-left text-[#132834] shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_2px_10px_rgba(42,88,112,0.1)] transition-colors hover:border-[#7fb8d4] focus:border-[#5aa4c8] focus:outline-none dark:border-white/15 dark:from-[#161619]/95 dark:to-[#111114]/95 dark:text-white dark:shadow-none dark:hover:border-white/30 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${buttonClassName}`}
       >
         <span className={`truncate ${selectedOption ? 'text-[#132834] dark:text-white' : 'text-[#4c6978] dark:text-zinc-400'}`}>
           {selectedOption?.label ?? placeholder}
@@ -141,7 +141,7 @@ export function ThemedSelect({
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute ${menuAlign === 'right' ? 'right-0' : 'left-0'} top-full z-50 mt-1 min-w-full w-max max-w-[300px] max-h-60 overflow-y-auto rounded-lg border border-[#9ec6dc] bg-gradient-to-br from-[#eaf6fc]/94 to-[#cce6f4]/92 backdrop-blur-2xl p-1 shadow-[0_14px_34px_rgba(42,88,112,0.2),inset_0_1px_0_rgba(255,255,255,0.9)] dark:border-white/15 dark:from-[#141417]/96 dark:to-[#0c0c0f]/96 dark:shadow-[0_16px_38px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-0.5`}
+          className={`absolute ${menuAlign === 'right' ? 'right-0' : 'left-0'} top-full z-50 mt-1 min-w-full w-max max-w-[300px] max-h-60 overflow-y-auto rounded-lg border border-[#9ec6dc] bg-gradient-to-br from-[#eaf6fc]/94 to-[#cce6f4]/92 backdrop-blur-2xl p-1 shadow-[0_14px_34px_rgba(42,88,112,0.2),inset_0_1px_0_rgba(255,255,255,0.9)] dark:border-white/15 dark:from-[#141417]/96 dark:to-[#0c0c0f]/96 dark:shadow-none space-y-0.5`}
         >
           {options.map((option, idx) => {
             const isSelected = option.value === value;

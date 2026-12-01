@@ -27,7 +27,7 @@ import {
 } from './gemini.ts';
 import { config } from './config.ts';
 import { buildTraceIndex, type TraceMatch } from './analyzer.ts';
-import { buildModuleDrilldownDiagram } from './diagrams.ts';
+import { applyElkLayout, buildModuleDrilldownDiagram } from './diagrams.ts';
 import { buildWikiToc, generateAiWikiChapter, getWikiChapter } from './wiki.ts';
 import {
   consumeGeminiDailyQuota,
@@ -63,9 +63,11 @@ import {
   insertUser,
   listChatsForRepository,
   listExploredItems,
+  listInterviewSessionsForRepository,
   listTourProgress,
   listActiveSessions,
   listGithubAppInstallations,
+  listPublicRepositoryIds,
   markExploredItem,
   recordAuditEvent,
   recordFailedLogin,
@@ -116,13 +118,15 @@ import {
   verifyDummyPassword,
   verifyPassword,
 } from './auth.ts';
-import type {
-  ChatCitation,
-  ChatContext,
-  DiagramType,
-  InterviewFocus,
-  InterviewLevel,
-  UserProfile,
+import {
+  formatInterviewFocusLabel,
+  MOCK_INTERVIEW_FOCUS_OPTIONS,
+  type ChatCitation,
+  type ChatContext,
+  type DiagramType,
+  type InterviewFocus,
+  type InterviewLevel,
+  type UserProfile,
 } from '../src/types/codebase.ts';
 import { getGitHubAuthorizationUrl, fetchGitHubIdentity, GitHubOAuthError } from './githubOAuth.ts';
 import { getGoogleAuthorizationUrl, fetchGoogleIdentity, GoogleOAuthError } from './googleOAuth.ts';
@@ -1070,12 +1074,31 @@ app.delete(
   }
 );
 
+// shortcut: counts persisted public repos + active in-memory private repos; replace with a plan/quota DB column when subscriptions launch.
+const FREE_CUSTOM_REPO_LIMIT = 1;
+
+function getUserCustomRepositoryIds(userId: string): Set<string> {
+  const ids = new Set<string>(
+    listPublicRepositoryIds(userId).filter((id) => id !== PONYTAIL_REPO_ID)
+  );
+  for (const repo of listRepositories(userId)) {
+    if (!repo.isFeaturedDemo && repo.stage !== 'error') {
+      ids.add(repo.id);
+    }
+  }
+  return ids;
+}
+
 // Repositories API
 app.get('/api/repositories', optionalAuth, (_req: Request, res: Response) => {
   const user = getRequestUser(res);
+  const used = user ? getUserCustomRepositoryIds(user.id).size : 0;
   res.json({
     repositories: listRepositories(user?.id),
     featuredDemoUrl: PONYTAIL_REPO_URL,
+    repoLimit: user
+      ? { used, limit: FREE_CUSTOM_REPO_LIMIT, reached: used >= FREE_CUSTOM_REPO_LIMIT }
+      : undefined,
   });
 });
 
@@ -1278,13 +1301,30 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
     const repositoryInput =
       defaultOwner && !url.includes('/') && !url.includes(':') ? `${defaultOwner}/${url}` : url;
     const parsedRepo = parseGitHubUrl(repositoryInput);
-    const isFeaturedDemoRepo =
-      `${parsedRepo.owner.toLowerCase()}__${parsedRepo.name.toLowerCase()}` === PONYTAIL_REPO_ID;
-    if (!isFeaturedDemoRepo && !getUserApiKey(user.id, 'gemini')) {
-      res.status(400).json({
-        error: 'Enter and save your Google Gemini API key before analyzing a new repository.',
-      });
-      return;
+    const canonicalId = `${parsedRepo.owner.toLowerCase()}__${parsedRepo.name.toLowerCase()}`;
+    const isFeaturedDemoRepo = canonicalId === PONYTAIL_REPO_ID;
+    if (!isFeaturedDemoRepo) {
+      const targetRepoId = `${user.id}__${canonicalId}`;
+      const customRepoIds = getUserCustomRepositoryIds(user.id);
+      if (!customRepoIds.has(targetRepoId) && customRepoIds.size >= FREE_CUSTOM_REPO_LIMIT) {
+        res.status(403).json({
+          error:
+            'Free plan includes 1 custom repository. Subscriptions for additional repositories are coming soon.',
+          code: 'FREE_REPO_LIMIT_REACHED',
+          repoLimit: {
+            used: customRepoIds.size,
+            limit: FREE_CUSTOM_REPO_LIMIT,
+            reached: true,
+          },
+        });
+        return;
+      }
+      if (!getUserApiKey(user.id, 'gemini')) {
+        res.status(400).json({
+          error: 'Enter and save your Google Gemini API key before analyzing a new repository.',
+        });
+        return;
+      }
     }
     const userGitHubToken = getUserKey(user.id, 'github');
     let githubToken = userGitHubToken;
@@ -1593,7 +1633,7 @@ app.get('/api/repositories/:id/diagrams', optionalAuth, (req: Request, res: Resp
   res.json({ diagrams: list });
 });
 
-app.get('/api/repositories/:id/diagrams/:type', optionalAuth, (req: Request, res: Response) => {
+app.get('/api/repositories/:id/diagrams/:type', optionalAuth, async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const type = String(req.params.type) as DiagramType;
   const user = getRequestUser(res);
@@ -1602,10 +1642,18 @@ app.get('/api/repositories/:id/diagrams/:type', optionalAuth, (req: Request, res
     res.status(404).json({ error: 'Repository analysis is not ready yet.' });
     return;
   }
-  const diagram = Object.hasOwn(data.diagrams, type) ? data.diagrams[type] : undefined;
+  let diagram = Object.hasOwn(data.diagrams, type) ? data.diagrams[type] : undefined;
   if (!diagram) {
     res.status(404).json({ error: `Unknown diagram type "${type}".` });
     return;
+  }
+  const needsRoutingUpgrade =
+    diagram.available &&
+    ((diagram.type !== 'sequence' && diagram.edges.some((e) => !e.waypoints)) ||
+      !diagram.mermaidCode);
+  if (needsRoutingUpgrade) {
+    diagram = await applyElkLayout(diagram);
+    data.diagrams[type] = diagram;
   }
   res.json({ diagram });
 });
@@ -1917,8 +1965,11 @@ async function prepareChatMessageTurn(req: Request, res: Response) {
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
-  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
-    res.status(429).json({ error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.' });
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key before using chat.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
     return null;
   }
 
@@ -2069,8 +2120,77 @@ app.post('/api/chats/:chatId/messages/stream', requireAuth, async (req: Request,
   }
 });
 
-const INTERVIEW_FOCUSES = new Set<InterviewFocus>(['architecture', 'debugging', 'scaling', 'walkthrough']);
+// Stateless Interview Q&A Bank answer generation: zero server-side persistence on the free plan.
+// shortcut: free Q&A sessions are ephemeral in client memory; add DB persistence gated on subscription tier when Premium launches.
+app.post('/api/repositories/:id/interview-qa/answer', requireAuth, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const repositoryId = String(req.params.id);
+  const body = req.body as Record<string, unknown> | null;
+  const question = typeof body?.question === 'string' ? body.question.trim() : '';
+  const parsedContext = chatContextSchema.safeParse(body?.context ?? {});
+  if (!question || question.length > 4000 || !parsedContext.success) {
+    res.status(400).json({ error: 'Enter a valid interview question and context.' });
+    return;
+  }
+
+  const data = getAnalyzedRepo(repositoryId, user.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready yet. Wait for analysis to finish.' });
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to generate interview answers.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
+    return;
+  }
+
+  try {
+    const result = await generateGroundedExplanation(
+      data,
+      question,
+      parsedContext.data as ChatContext,
+      [],
+      { apiKeyOverride, modelOverride }
+    );
+    markUserApiKeyUsed(user.id, 'gemini', Date.now());
+    if (result.modelUsed && result.modelUsed !== modelOverride) {
+      updateUserApiKeyModel(user.id, 'gemini', result.modelUsed);
+    }
+    res.json({
+      answer: result.answer,
+      citations: result.citations,
+      confidenceSummary: result.confidenceSummary,
+      modelUsed: result.modelUsed,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to generate interview answer.';
+    res.status(500).json({ error: message });
+  }
+});
+
+const INTERVIEW_FOCUSES = new Set<InterviewFocus>([
+  ...MOCK_INTERVIEW_FOCUS_OPTIONS.map((opt) => opt.value),
+  'architecture',
+  'scaling',
+  'walkthrough',
+]);
 const INTERVIEW_LEVELS = new Set<InterviewLevel>(['junior', 'mid', 'senior']);
+
+app.get('/api/repositories/:id/interviews', requireAuth, (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const repositoryId = String(req.params.id);
+  if (!getRepositoryRecord(repositoryId, user.id)) {
+    res.status(404).json({ error: 'Repository not found.' });
+    return;
+  }
+  res.json({ sessions: listInterviewSessionsForRepository(user.id, repositoryId) });
+});
 
 app.post('/api/interviews', requireAuth, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
@@ -2083,7 +2203,7 @@ app.post('/api/interviews', requireAuth, async (req: Request, res: Response) => 
   const repositoryId = typeof body.repositoryId === 'string' ? body.repositoryId.trim() : '';
   const focus: InterviewFocus = INTERVIEW_FOCUSES.has(body.focus as InterviewFocus)
     ? (body.focus as InterviewFocus)
-    : 'architecture';
+    : 'mixed';
   const level: InterviewLevel = INTERVIEW_LEVELS.has(body.level as InterviewLevel)
     ? (body.level as InterviewLevel)
     : 'mid';
@@ -2098,9 +2218,10 @@ app.post('/api/interviews', requireAuth, async (req: Request, res: Response) => 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
-  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
-    res.status(429).json({
-      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to run mock interviews.',
+      code: 'GEMINI_KEY_REQUIRED',
     });
     return;
   }
@@ -2114,7 +2235,7 @@ app.post('/api/interviews', requireAuth, async (req: Request, res: Response) => 
     if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
 
     const now = Date.now();
-    const focusLabel = focus.charAt(0).toUpperCase() + focus.slice(1);
+    const focusLabel = formatInterviewFocusLabel(focus);
     const levelLabel = level.charAt(0).toUpperCase() + level.slice(1);
     const chat = createChat({
       id: `chat_${crypto.randomUUID()}`,
@@ -2205,9 +2326,10 @@ app.post('/api/interviews/:chatId/answer', requireAuth, async (req: Request, res
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
-  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
-    res.status(429).json({
-      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to run mock interviews.',
+      code: 'GEMINI_KEY_REQUIRED',
     });
     return;
   }
@@ -2300,17 +2422,20 @@ app.post('/api/interviews/:chatId/grade', requireAuth, async (req: Request, res:
     return;
   }
 
+  const history = getChatPromptHistory(user.id, chatId, 16, 12000) ?? [];
+  const answeredCount = history.filter((m) => m.role === 'user' && m.content.trim().length > 0).length;
+
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
-  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
-    res.status(429).json({
-      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+  if (answeredCount > 0 && !apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to run mock interviews.',
+      code: 'GEMINI_KEY_REQUIRED',
     });
     return;
   }
 
-  const history = getChatPromptHistory(user.id, chatId, 16, 12000) ?? [];
   try {
     const { scorecard, modelUsed } = await generateInterviewScorecard(
       repo,
@@ -2318,11 +2443,12 @@ app.post('/api/interviews/:chatId/grade', requireAuth, async (req: Request, res:
         focus: session.focus,
         level: session.level,
         focusFiles: session.focusFiles,
+        maxQuestions: session.maxQuestions,
         history,
       },
       { apiKeyOverride, modelOverride }
     );
-    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+    if (answeredCount > 0 && apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
     const completed = completeInterviewSession(user.id, chatId, scorecard, Date.now()) ?? {
       ...session,
       status: 'completed' as const,
@@ -2391,9 +2517,10 @@ app.post('/api/repositories/:id/wiki/:chapterId/generate', requireAuth, async (r
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
-  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
-    res.status(429).json({
-      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to generate AI Code Wiki deep dives.',
+      code: 'GEMINI_KEY_REQUIRED',
     });
     return;
   }

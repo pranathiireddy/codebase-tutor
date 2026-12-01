@@ -191,12 +191,25 @@ describe('repository parsing, graph, diagrams, and retrieval pipeline', () => {
     const diagrams = await generateAllDiagramsAsync('alias__repo', analysis, graph, majorModules, fileToModuleId);
     expect(diagrams.system_architecture.available).toBe(true);
     expect(diagrams.system_architecture.nodes.length).toBeGreaterThan(0);
+    expect(diagrams.system_architecture.mermaidCode).toContain('flowchart TD');
+    expect(diagrams.system_architecture.edges.every((e) => (e.waypoints?.length ?? 0) >= 2)).toBe(true);
+    if (diagrams.data_flow.available) {
+      expect(diagrams.data_flow.mermaidCode).toContain('flowchart LR');
+    }
+
+    const coreNodes = diagrams.system_architecture.nodes.filter((n) => n.category !== 'external');
+    const extNodes = diagrams.system_architecture.nodes.filter((n) => n.category === 'external');
+    if (coreNodes.length > 0 && extNodes.length > 0) {
+      const coreMaxX = Math.max(...coreNodes.map((n) => n.x + 240));
+      expect(extNodes.every((n) => n.x > coreMaxX)).toBe(true);
+    }
 
     const moduleNode = diagrams.system_architecture.nodes.find((n) => n.id.startsWith('mod:'));
     expect(moduleNode).toBeDefined();
     const drilldown = await buildModuleDrilldownDiagram('alias__repo', moduleNode!.id, analysis, graph);
     expect(drilldown?.available).toBe(true);
     expect(drilldown?.nodes.length).toBeGreaterThan(0);
+    expect(drilldown?.mermaidCode).toContain('flowchart TD');
     expect(await buildModuleDrilldownDiagram('alias__repo', 'mod:does_not_exist', analysis, graph)).toBeNull();
 
     const repoData: AnalyzedRepoData = {

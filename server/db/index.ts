@@ -950,9 +950,10 @@ export function getChat(userId: string, chatId: string): ChatRecord | undefined 
 export function listChatsForRepository(userId: string, repositoryId: string): ChatRecord[] {
   const rows = getDatabase()
     .prepare(`
-      SELECT * FROM chats
-      WHERE user_id = ? AND repository_id = ?
-      ORDER BY updated_at DESC, id DESC
+      SELECT c.* FROM chats c
+      WHERE c.user_id = ? AND c.repository_id = ?
+        AND NOT EXISTS (SELECT 1 FROM interview_sessions s WHERE s.chat_id = c.id)
+      ORDER BY c.updated_at DESC, c.id DESC
     `)
     .all(userId, repositoryId) as Record<string, unknown>[];
   return rows.map((row) => toChatRecord(row)!);
@@ -1415,6 +1416,20 @@ export function getInterviewSessionByChatId(
     .prepare('SELECT * FROM interview_sessions WHERE user_id = ? AND chat_id = ?')
     .get(userId, chatId) as Record<string, unknown> | undefined;
   return toInterviewSessionRecord(row);
+}
+
+export function listInterviewSessionsForRepository(
+  userId: string,
+  repositoryId: string
+): InterviewSessionRecord[] {
+  const rows = getDatabase()
+    .prepare(`
+      SELECT * FROM interview_sessions
+      WHERE user_id = ? AND repository_id = ?
+      ORDER BY updated_at DESC, id DESC
+    `)
+    .all(userId, repositoryId) as Record<string, unknown>[];
+  return rows.map((row) => toInterviewSessionRecord(row)!);
 }
 
 export function updateInterviewSessionProgress(

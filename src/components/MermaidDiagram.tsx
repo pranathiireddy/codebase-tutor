@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import { Check, Copy, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import mermaid from 'mermaid';
 import { useApp } from '../context/AppContext';
 
@@ -11,6 +11,13 @@ function configureMermaidTheme(appTheme: 'light' | 'dark') {
     securityLevel: 'strict',
     htmlLabels: false,
     suppressErrorRendering: true,
+    flowchart: {
+      curve: 'linear',
+      padding: 16,
+      nodeSpacing: 52,
+      rankSpacing: 64,
+      useMaxWidth: true,
+    },
     themeVariables: isDark
       ? {
           darkMode: true,
@@ -49,8 +56,11 @@ export function MermaidDiagram({ code }: { code: string }) {
   const { appTheme } = useApp();
   const reactId = useId().replace(/:/g, '_');
   const [svg, setSvg] = useState<string>('');
+  const [svgNaturalWidth, setSvgNaturalWidth] = useState<number | null>(null);
+  const [rendering, setRendering] = useState<boolean>(true);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(1);
+  const [copied, setCopied] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dragState = useRef<{ active: boolean; x: number; y: number; scrollLeft: number; scrollTop: number }>({
     active: false,
@@ -86,18 +96,25 @@ export function MermaidDiagram({ code }: { code: string }) {
     async function render() {
       if (!code.trim()) return;
       try {
+        setRendering(true);
         setRenderError(null);
         configureMermaidTheme(appTheme);
         const { svg: rendered } = await mermaid.render(`mmd_${reactId}_${appTheme}`, code);
         if (rendered.includes('aria-roledescription="error"') || rendered.includes('Syntax error in text')) {
           throw new Error('Diagram syntax could not be rendered cleanly.');
         }
+        const vbMatch = rendered.match(/viewBox="[\s-]*[\d.]+[\s,]+[\s-]*[\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)"/i);
+        const parsedWidth = vbMatch ? Number(vbMatch[1]) : null;
         if (!cancelled) {
           setSvg(rendered);
+          setSvgNaturalWidth(parsedWidth && Number.isFinite(parsedWidth) ? parsedWidth : null);
+          setRendering(false);
         }
       } catch (err) {
         if (!cancelled) {
           setSvg('');
+          setSvgNaturalWidth(null);
+          setRendering(false);
           setRenderError(err instanceof Error ? err.message : 'Unable to render Mermaid syntax.');
         }
       }
@@ -154,6 +171,24 @@ export function MermaidDiagram({ code }: { code: string }) {
           <RotateCcw className="h-3 w-3" />
           <span>Reset</span>
         </button>
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await navigator.clipboard?.writeText(code);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1800);
+            } catch {
+              // ignore clipboard errors
+            }
+          }}
+          aria-label="Copy Mermaid source"
+          title="Copy Mermaid syntax"
+          className="ml-1 inline-flex items-center gap-1 rounded-md border border-[#232832] bg-[#161A21] px-2 py-1 text-[11px] text-[#9CA3AF] hover:border-sky-500/50 hover:text-[#E6E9EF] cursor-pointer"
+        >
+          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
       </div>
 
       <div
@@ -181,13 +216,23 @@ export function MermaidDiagram({ code }: { code: string }) {
         onMouseLeave={() => {
           dragState.current.active = false;
         }}
-        className={`w-full overflow-auto p-4 ${zoom > 1 ? 'cursor-grab active:cursor-grabbing select-none' : ''}`}
+        className={`w-full min-h-[260px] overflow-auto p-4 ${zoom > 1 ? 'cursor-grab active:cursor-grabbing select-none' : ''}`}
       >
-        <div
-          style={{ width: `${Math.round(zoom * 100)}%` }}
-          className="mx-auto transition-[width] duration-150 [&_svg]:mx-auto [&_svg]:block [&_svg]:h-auto [&_svg]:w-full [&_svg]:!max-w-none"
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
+        {rendering && !svg ? (
+          <div className="flex min-h-[220px] items-center justify-center text-xs text-[#9CA3AF]">
+            Rendering diagram...
+          </div>
+        ) : (
+          <div
+            style={{
+              width: svgNaturalWidth
+                ? `${Math.round(Math.min(Math.max(svgNaturalWidth, 560), 1100) * zoom)}px`
+                : `${Math.round(zoom * 100)}%`,
+            }}
+            className="mx-auto transition-[width] duration-150 [&_svg]:mx-auto [&_svg]:block [&_svg]:h-auto [&_svg]:w-full [&_svg]:!max-w-none"
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+        )}
       </div>
     </div>
   );

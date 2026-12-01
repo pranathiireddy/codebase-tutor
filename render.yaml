@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: plupus
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node --max-old-space-size=384 server.ts
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ALLOW_SERVER_KEY
+        value: "false"
+      - key: MAX_REPOS_IN_RAM
+        value: "4"
+      - key: SUPABASE_STORAGE_BUCKET
+        value: repo-snapshots
+      - key: APP_ENCRYPTION_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: GITHUB_OAUTH_CLIENT_ID
+        sync: false
+      - key: GITHUB_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_REDIRECT_URI
+        sync: false

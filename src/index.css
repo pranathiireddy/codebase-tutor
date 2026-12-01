@@ -150,7 +150,7 @@ html.dark .react-flow__controls {
   -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
   border: 1px solid rgba(255, 255, 255, 0.12) !important;
   border-radius: 1rem !important;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+  box-shadow: none !important;
   overflow: hidden;
 }
 
@@ -172,7 +172,7 @@ html.dark .react-flow__minimap {
   -webkit-backdrop-filter: blur(16px) saturate(140%) !important;
   border: 1px solid rgba(255, 255, 255, 0.12) !important;
   border-radius: 1rem !important;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  box-shadow: none !important;
 }
 
 .react-flow__attribution {
@@ -504,7 +504,7 @@ html.dark select[class~="bg-[#0B0D10]"],
 html.dark textarea[class~="bg-[#0B0D10]"] {
   background: #121215 !important;
   color: #fafafa !important;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  box-shadow: none !important;
 }
 
 html.dark [class~="bg-[#111419]"],
@@ -514,7 +514,7 @@ html.dark [class~="bg-[#0D1015]"] {
   background: rgba(8, 8, 10, 0.68) !important;
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
+  box-shadow: none !important;
 }
 
 html.dark [class~="bg-[#141820]"],
@@ -523,28 +523,25 @@ html.dark [class~="bg-[#161B24]"],
 html.dark [class~="bg-[#1A202B]"],
 html.dark [class~="bg-[#131B26]"] {
   background: rgba(15, 15, 19, 0.72) !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  box-shadow: none !important;
 }
 
 html.dark [class~="bg-[#0D141F]"] {
   background: #101013 !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+  box-shadow: none !important;
 }
 
-html.dark button[class~="border"],
-html.dark a[class~="border"] {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+html.dark button,
+html.dark a,
+html.dark input,
+html.dark select,
+html.dark textarea {
+  box-shadow: none !important;
 }
 
 html.dark button[class~="border"]:hover:not(:disabled),
 html.dark a[class~="border"]:hover {
   background-color: #25252b !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-}
-
-html.dark button[class~="border"]:active:not(:disabled),
-html.dark a[class~="border"]:active {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 html.dark [class~="bg-[#1A1F28]"],
@@ -590,7 +587,7 @@ html.dark [class~="bg-sky-500"] {
   background: #f4f4f5 !important;
   color: #09090b !important;
   border-color: transparent !important;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  box-shadow: none !important;
 }
 
 html.dark [class~="bg-sky-500"] * {
@@ -653,7 +650,7 @@ html.dark .app-header {
   background: rgba(12, 12, 14, 0.84) !important;
   backdrop-filter: blur(20px) !important;
   -webkit-backdrop-filter: blur(20px) !important;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: none !important;
 }
 
 html.dark .brand-wordmark {
@@ -665,7 +662,7 @@ html.dark .guest-landing-card {
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border-color: rgba(255, 255, 255, 0.11);
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: none;
 }
 
 html.dark .guest-demo-card {
@@ -673,7 +670,7 @@ html.dark .guest-demo-card {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-color: rgba(255, 255, 255, 0.1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 10px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: none;
 }
 
 html.dark .guest-sign-in,
@@ -681,7 +678,7 @@ html.dark .guest-explore-button {
   background: #f4f4f5;
   border-color: #ffffff;
   color: #09090b !important;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+  box-shadow: none;
 }
 
 html.dark .guest-sign-in *,
@@ -755,4 +752,41 @@ body.ct-dragging-panels * {
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid rgba(86, 169, 204, 0.55);
   outline-offset: 2px;
+}
+
+/* Diagram node focus states — placed last so theme overrides never flatten selection/connection highlight */
+html:not(.dark) .ct-node-selected {
+  background: linear-gradient(155deg, #ffffff 0%, #dff2ff 100%) !important;
+  border-color: #0284c7 !important;
+  box-shadow:
+    0 0 0 3px rgba(2, 132, 199, 0.28),
+    0 12px 28px rgba(2, 132, 199, 0.22) !important;
+  opacity: 1 !important;
+}
+
+html:not(.dark) .ct-node-connected {
+  background: linear-gradient(155deg, #f8fdff 0%, #d8eefd 100%) !important;
+  border-color: #0ea5e9 !important;
+  box-shadow:
+    0 0 0 2px rgba(14, 165, 233, 0.2),
+    0 8px 20px rgba(14, 165, 233, 0.16) !important;
+  opacity: 1 !important;
+}
+
+html.dark .ct-node-selected {
+  background: linear-gradient(155deg, #1d2c3f 0%, #111926 100%) !important;
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.34) !important;
+  opacity: 1 !important;
+}
+
+html.dark .ct-node-connected {
+  background: linear-gradient(155deg, #172333 0%, #101722 100%) !important;
+  border-color: rgba(56, 189, 248, 0.72) !important;
+  box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.24) !important;
+  opacity: 1 !important;
+}
+
+.ct-node-dimmed {
+  opacity: 0.32 !important;
 }

@@ -859,49 +859,232 @@ function buildClassDiagram(
   };
 }
 
-export async function applyElkLayout(diagram: DiagramPayload): Promise<DiagramPayload> {
-  if (!diagram.available || diagram.nodes.length <= 1 || diagram.type === 'sequence') {
-    return diagram;
+const DIAGRAM_NODE_WIDTH = 240;
+const DIAGRAM_NODE_HEIGHT = 84;
+const LAYOUT_MARGIN = 40;
+
+function sanitizeMermaidLabel(value: string): string {
+  return value.replace(/"/g, "'").replace(/[\r\n]+/g, ' ').replace(/[<>]/g, '').trim().slice(0, 64);
+}
+
+export function buildMermaidFromDiagram(diagram: DiagramPayload): string | undefined {
+  if (!diagram.available || diagram.nodes.length === 0) return undefined;
+  if (diagram.mermaidCode && diagram.mermaidCode.trim().length > 0) return diagram.mermaidCode;
+
+  const direction = diagram.type === 'data_flow' ? 'LR' : 'TD';
+  const lines: string[] = [`flowchart ${direction}`];
+  lines.push('  classDef entry fill:#dbeafe,stroke:#2563eb,color:#0f172a,stroke-width:1.5px');
+  lines.push('  classDef mod fill:#e0e7ff,stroke:#4f46e5,color:#0f172a,stroke-width:1.5px');
+  lines.push('  classDef api fill:#d1fae5,stroke:#059669,color:#0f172a,stroke-width:1.5px');
+  lines.push('  classDef ext fill:#f1f5f9,stroke:#64748b,color:#334155,stroke-dasharray:4 3');
+  lines.push('  classDef infra fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px');
+
+  const idMap = new Map<string, string>();
+  diagram.nodes.forEach((n, idx) => {
+    idMap.set(n.id, `N${idx}`);
+  });
+
+  const groupMeta: Array<{ key: string; title: string; categories: string[]; cls: string }> = [
+    { key: 'entries', title: 'Entry Points', categories: ['file'], cls: 'entry' },
+    { key: 'modules', title: 'Core Modules & Logic', categories: ['module', 'function', 'class', 'service'], cls: 'mod' },
+    { key: 'interfaces', title: 'APIs & Data Stores', categories: ['api', 'database'], cls: 'api' },
+    { key: 'infra', title: 'Containers & Workflows', categories: ['container', 'workflow'], cls: 'infra' },
+    { key: 'externals', title: 'External Dependencies', categories: ['external'], cls: 'ext' },
+  ];
+
+  const assigned = new Set<string>();
+  for (const group of groupMeta) {
+    const members = diagram.nodes.filter((n) => group.categories.includes(n.category));
+    if (members.length === 0) continue;
+    lines.push(`  subgraph ${group.key}["${group.title}"]`);
+    for (const node of members) {
+      const mid = idMap.get(node.id)!;
+      assigned.add(node.id);
+      const label = sanitizeMermaidLabel(node.label);
+      const sub = node.sublabel ? ` - ${sanitizeMermaidLabel(node.sublabel)}` : '';
+      const shape =
+        node.category === 'database'
+          ? `[("${label}")]`
+          : node.category === 'external'
+            ? `(["${label}"])`
+            : `["${label}${sub}"]`;
+      lines.push(`    ${mid}${shape}:::${group.cls}`);
+    }
+    lines.push('  end');
   }
-  const nodeIds = new Set(diagram.nodes.map((n) => n.id));
-  const validEdges = diagram.edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target) && e.source !== e.target);
+
+  for (const node of diagram.nodes) {
+    if (assigned.has(node.id)) continue;
+    const mid = idMap.get(node.id)!;
+    lines.push(`  ${mid}["${sanitizeMermaidLabel(node.label)}"]:::mod`);
+  }
+
+  const seenEdges = new Set<string>();
+  for (const edge of diagram.edges) {
+    const src = idMap.get(edge.source);
+    const tgt = idMap.get(edge.target);
+    if (!src || !tgt || src === tgt) continue;
+    const sig = `${src}->${tgt}`;
+    if (seenEdges.has(sig)) continue;
+    seenEdges.add(sig);
+    const arrow = edge.confidence === 'inferred' ? '-.->' : '-->';
+    const rawLabel = sanitizeMermaidLabel(edge.label || edge.relationship.replace(/_/g, ' '));
+    const edgeLabel = rawLabel && rawLabel !== 'imports' && rawLabel !== 'uses' ? `|"${rawLabel}"|` : '';
+    lines.push(`  ${src} ${arrow}${edgeLabel} ${tgt}`);
+  }
+
+  return lines.join('\n');
+}
+
+export async function applyElkLayout(diagram: DiagramPayload): Promise<DiagramPayload> {
+  const mermaidCode = buildMermaidFromDiagram(diagram);
+  if (!diagram.available || diagram.nodes.length <= 1 || diagram.type === 'sequence') {
+    return mermaidCode ? { ...diagram, mermaidCode } : diagram;
+  }
+
+  const allNodeIds = new Set(diagram.nodes.map((n) => n.id));
+  const validEdges = diagram.edges.filter(
+    (e) => allNodeIds.has(e.source) && allNodeIds.has(e.target) && e.source !== e.target
+  );
+
+  // Separate external dependency nodes to a clean right-hand side column so they never cross the core flow
+  const coreNodes = diagram.nodes.filter((n) => n.category !== 'external');
+  const externalNodes = diagram.nodes.filter((n) => n.category === 'external');
+  const useExternalSideColumn = coreNodes.length > 0 && externalNodes.length > 0;
+
+  const elkNodes = useExternalSideColumn ? coreNodes : diagram.nodes;
+  const elkNodeIds = new Set(elkNodes.map((n) => n.id));
+  const elkEdges = validEdges.filter((e) => elkNodeIds.has(e.source) && elkNodeIds.has(e.target));
+  const externalEdges = useExternalSideColumn
+    ? validEdges.filter((e) => !(elkNodeIds.has(e.source) && elkNodeIds.has(e.target)))
+    : [];
+
   try {
+    const direction = diagram.type === 'data_flow' ? 'RIGHT' : 'DOWN';
     const layout = await elk.layout({
       id: diagram.id,
       layoutOptions: {
         'elk.algorithm': 'layered',
-        'elk.direction': 'DOWN',
-        'elk.spacing.nodeNode': '48',
-        'elk.layered.spacing.nodeNodeBetweenLayers': '88',
-        'elk.edgeRouting': 'SPLINES',
+        'elk.direction': direction,
+        'elk.edgeRouting': 'ORTHOGONAL',
+        'elk.spacing.nodeNode': '64',
+        'elk.layered.spacing.nodeNodeBetweenLayers': '130',
+        'elk.spacing.edgeNode': '28',
+        'elk.spacing.edgeEdge': '18',
+        'elk.layered.spacing.edgeNodeBetweenLayers': '32',
+        'elk.layered.spacing.edgeEdgeBetweenLayers': '18',
+        'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
+        'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
+        'elk.layered.mergeEdges': 'false',
       },
-      children: diagram.nodes.map((n) => ({
+      children: elkNodes.map((n) => ({
         id: n.id,
-        width: 240,
-        height: 84,
+        width: DIAGRAM_NODE_WIDTH,
+        height: DIAGRAM_NODE_HEIGHT,
       })),
-      edges: validEdges.map((e) => ({
+      edges: elkEdges.map((e) => ({
         id: e.id,
         sources: [e.source],
         targets: [e.target],
       })),
     });
+
     const posById = new Map<string, { x: number; y: number }>();
     for (const child of layout.children ?? []) {
       posById.set(child.id, {
-        x: Math.round(child.x ?? 0) + 40,
-        y: Math.round(child.y ?? 0) + 40,
+        x: Math.round(child.x ?? 0) + LAYOUT_MARGIN,
+        y: Math.round(child.y ?? 0) + LAYOUT_MARGIN,
       });
     }
+
+    const waypointsByEdgeId = new Map<string, Array<{ x: number; y: number }>>();
+    for (const layoutEdge of layout.edges ?? []) {
+      const sections = (layoutEdge as {
+        id: string;
+        sections?: Array<{
+          startPoint: { x: number; y: number };
+          bendPoints?: Array<{ x: number; y: number }>;
+          endPoint: { x: number; y: number };
+        }>;
+      }).sections;
+      const sec = sections?.[0];
+      if (!sec) continue;
+      const pts: Array<{ x: number; y: number }> = [
+        { x: Math.round(sec.startPoint.x) + LAYOUT_MARGIN, y: Math.round(sec.startPoint.y) + LAYOUT_MARGIN },
+        ...(sec.bendPoints ?? []).map((bp) => ({
+          x: Math.round(bp.x) + LAYOUT_MARGIN,
+          y: Math.round(bp.y) + LAYOUT_MARGIN,
+        })),
+        { x: Math.round(sec.endPoint.x) + LAYOUT_MARGIN, y: Math.round(sec.endPoint.y) + LAYOUT_MARGIN },
+      ];
+      if (pts.length >= 2) {
+        waypointsByEdgeId.set(layoutEdge.id, pts);
+      }
+    }
+
+    // Place external nodes neatly in a side column to the right of the core flow with dedicated corridor lanes
+    if (useExternalSideColumn) {
+      const corePositions = Array.from(posById.values());
+      const coreMinY = corePositions.length > 0 ? Math.min(...corePositions.map((p) => p.y)) : LAYOUT_MARGIN;
+      const coreMaxX =
+        corePositions.length > 0
+          ? Math.max(...corePositions.map((p) => p.x + DIAGRAM_NODE_WIDTH))
+          : LAYOUT_MARGIN + DIAGRAM_NODE_WIDTH;
+      const gutterStart = coreMaxX + 52;
+      const laneStep = 14;
+      const gutterWidth = Math.max(100, externalEdges.length * laneStep + 48);
+      const extColumnX = gutterStart + gutterWidth;
+
+      externalNodes.forEach((extNode, idx) => {
+        posById.set(extNode.id, {
+          x: Math.round(extColumnX),
+          y: Math.round(coreMinY + idx * (DIAGRAM_NODE_HEIGHT + 32)),
+        });
+      });
+
+      const sourceSlotCount = new Map<string, number>();
+      externalEdges.forEach((edge, idx) => {
+        const srcPos = posById.get(edge.source);
+        const tgtPos = posById.get(edge.target);
+        if (!srcPos || !tgtPos) return;
+
+        const srcIsExternal = !elkNodeIds.has(edge.source);
+        const corePos = srcIsExternal ? tgtPos : srcPos;
+        const extPos = srcIsExternal ? srcPos : tgtPos;
+        const slot = sourceSlotCount.get(edge.source) ?? 0;
+        sourceSlotCount.set(edge.source, slot + 1);
+
+        const coreExitX = Math.round(corePos.x + DIAGRAM_NODE_WIDTH * 0.5 + (slot - 1) * 14);
+        const clampedExitX = Math.max(corePos.x + 24, Math.min(corePos.x + DIAGRAM_NODE_WIDTH - 24, coreExitX));
+        const corridorY = Math.round(corePos.y + DIAGRAM_NODE_HEIGHT + 22 + (slot % 4) * 14);
+        const laneX = Math.round(gutterStart + idx * laneStep);
+        const extEntryY = Math.round(extPos.y + DIAGRAM_NODE_HEIGHT / 2);
+
+        const coreToExt: Array<{ x: number; y: number }> = [
+          { x: clampedExitX, y: corePos.y + DIAGRAM_NODE_HEIGHT },
+          { x: clampedExitX, y: corridorY },
+          { x: laneX, y: corridorY },
+          { x: laneX, y: extEntryY },
+          { x: extPos.x, y: extEntryY },
+        ];
+        waypointsByEdgeId.set(edge.id, srcIsExternal ? [...coreToExt].reverse() : coreToExt);
+      });
+    }
+
     return {
       ...diagram,
+      mermaidCode,
       nodes: diagram.nodes.map((n) => {
         const pos = posById.get(n.id);
         return pos ? { ...n, x: pos.x, y: pos.y } : n;
       }),
+      edges: diagram.edges.map((e) => {
+        const wp = waypointsByEdgeId.get(e.id);
+        return wp ? { ...e, waypoints: wp } : e;
+      }),
     };
   } catch {
-    return diagram;
+    return mermaidCode ? { ...diagram, mermaidCode } : diagram;
   }
 }
 

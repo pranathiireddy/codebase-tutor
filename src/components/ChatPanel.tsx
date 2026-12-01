@@ -19,20 +19,14 @@ import {
   Pencil,
   FileJson,
   FileText,
-  GraduationCap,
-  Award,
   Menu,
 } from 'lucide-react';
-import { ThemedSelect } from './ThemedSelect';
 import type {
   ChatCitation,
   ChatContext,
   ChatMessage,
   ChatRecord,
   CodeAttachment,
-  InterviewFocus,
-  InterviewLevel,
-  InterviewSessionRecord,
 } from '../types/codebase';
 import {
   clearAudioCache,
@@ -69,10 +63,6 @@ interface ChatPanelProps {
   onLoadOlderMessages: () => void;
   onOpenCitation: (filePath: string, startLine: number, endLine: number) => void;
   onTraceCode?: (codeText: string, citations?: ChatCitation[]) => Promise<boolean> | boolean;
-  interviewSession?: InterviewSessionRecord | null;
-  interviewBusy?: boolean;
-  onStartInterview?: (focus: InterviewFocus, level: InterviewLevel, maxQuestions: number) => Promise<void>;
-  onGradeInterview?: () => Promise<void>;
 }
 
 const STARTER_QUESTIONS = [
@@ -275,18 +265,10 @@ export function ChatPanel({
   onLoadOlderMessages,
   onOpenCitation,
   onTraceCode,
-  interviewSession,
-  interviewBusy = false,
-  onStartInterview,
-  onGradeInterview,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [showChatMenu, setShowChatMenu] = useState(false);
   const chatMenuRef = useRef<HTMLElement | null>(null);
-  const [showInterviewSetup, setShowInterviewSetup] = useState(false);
-  const [interviewFocus, setInterviewFocus] = useState<InterviewFocus>('architecture');
-  const [interviewLevel, setInterviewLevel] = useState<InterviewLevel>('mid');
-  const [interviewQuestions, setInterviewQuestions] = useState<number>(5);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [inlineKey, setInlineKey] = useState('');
   const [inlineSubmitting, setInlineSubmitting] = useState(false);
@@ -807,103 +789,6 @@ export function ChatPanel({
         </form>
       )}
 
-      {showInterviewSetup && onStartInterview && (
-        <div className="space-y-2.5 border-b border-[#232832] bg-[#0D1015] px-3 py-2.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-[#F3F4F6]">Start Codebase Interview</span>
-            <button
-              type="button"
-              onClick={() => setShowInterviewSetup(false)}
-              aria-label="Close interview setup"
-              className="text-[#6B7280] hover:text-[#E6E9EF] cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <p className="text-[11px] text-[#9CA3AF]">
-            Plupus quizzes you on real files from this repo and grades your answers at the end.
-          </p>
-          <div className="grid grid-cols-3 gap-1.5">
-            <ThemedSelect
-              ariaLabel="Interview Focus"
-              value={interviewFocus}
-              onChange={(val) => setInterviewFocus(val as InterviewFocus)}
-              options={[
-                { value: 'architecture', label: 'Architecture' },
-                { value: 'debugging', label: 'Debugging' },
-                { value: 'scaling', label: 'Scaling' },
-                { value: 'walkthrough', label: 'Walkthrough' },
-              ]}
-              buttonClassName="px-2 py-1 text-[11px]"
-            />
-            <ThemedSelect
-              ariaLabel="Interview Level"
-              value={interviewLevel}
-              onChange={(val) => setInterviewLevel(val as InterviewLevel)}
-              options={[
-                { value: 'junior', label: 'Junior' },
-                { value: 'mid', label: 'Mid' },
-                { value: 'senior', label: 'Senior' },
-              ]}
-              buttonClassName="px-2 py-1 text-[11px]"
-            />
-            <ThemedSelect
-              ariaLabel="Question Count"
-              value={String(interviewQuestions)}
-              onChange={(val) => setInterviewQuestions(Number(val))}
-              options={[
-                { value: '3', label: '3 Qs' },
-                { value: '5', label: '5 Qs' },
-                { value: '7', label: '7 Qs' },
-              ]}
-              buttonClassName="px-2 py-1 text-[11px]"
-              menuAlign="right"
-            />
-          </div>
-          <button
-            type="button"
-            disabled={interviewBusy || loading}
-            onClick={async () => {
-              await onStartInterview(interviewFocus, interviewLevel, interviewQuestions);
-              setShowInterviewSetup(false);
-            }}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
-          >
-            {interviewBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GraduationCap className="h-3.5 w-3.5" />}
-            <span>{interviewBusy ? 'Preparing Question 1...' : 'Begin Interview'}</span>
-          </button>
-        </div>
-      )}
-
-      {interviewSession && (
-        <div className="flex items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px]">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <GraduationCap className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-            <span className="truncate font-medium text-[#E6E9EF] capitalize">
-              {interviewSession.focus} · {interviewSession.level}
-            </span>
-            <span className="shrink-0 font-mono text-[10px] text-[#9CA3AF]">
-              Q{Math.min(interviewSession.questionsAsked, interviewSession.maxQuestions)}/{interviewSession.maxQuestions}
-            </span>
-          </div>
-          {interviewSession.status === 'active' && onGradeInterview ? (
-            <button
-              type="button"
-              disabled={interviewBusy || loading}
-              onClick={() => void onGradeInterview()}
-              className="shrink-0 inline-flex items-center gap-1 rounded border border-sky-500/40 bg-[#141820] px-2 py-0.5 text-[10px] font-medium text-sky-300 hover:border-sky-400 disabled:opacity-50 cursor-pointer"
-            >
-              {interviewBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Award className="h-3 w-3" />}
-              <span>End & Grade</span>
-            </button>
-          ) : interviewSession.scorecard ? (
-            <span className="shrink-0 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
-              {interviewSession.scorecard.overallScore.toFixed(1)}/10
-            </span>
-          ) : null}
-        </div>
-      )}
-
       {pendingDeleteAction && (
         <div
           role="alert"
@@ -1186,67 +1071,6 @@ export function ChatPanel({
           ))
         )}
 
-        {interviewSession?.status === 'completed' && interviewSession.scorecard && (
-          <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-[#111419] p-3.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-semibold text-[#F9FAFB]">
-                <Award className="h-4 w-4 text-emerald-400" />
-                <span>Interview Scorecard</span>
-              </div>
-              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-400">
-                {interviewSession.scorecard.overallScore.toFixed(1)} / 10
-              </span>
-            </div>
-            <p className="text-[11px] leading-relaxed text-[#D1D5DB]">{interviewSession.scorecard.summary}</p>
-            <div className="space-y-2">
-              {interviewSession.scorecard.criteria.map((c) => (
-                <div key={c.name} className="rounded-md border border-[#232832] bg-[#0D1015] p-2">
-                  <div className="flex items-center justify-between text-[11px] font-medium text-[#E6E9EF]">
-                    <span>{c.name}</span>
-                    <span className="font-mono text-sky-400">{c.score.toFixed(1)}/10</span>
-                  </div>
-                  <p className="mt-0.5 text-[11px] text-[#9CA3AF]">{c.feedback}</p>
-                </div>
-              ))}
-            </div>
-            {interviewSession.scorecard.strengths.length > 0 && (
-              <div>
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-400">Strengths</div>
-                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[#D1D5DB]">
-                  {interviewSession.scorecard.strengths.map((s, idx) => (
-                    <li key={idx}>{s}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {interviewSession.scorecard.gaps.length > 0 && (
-              <div>
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-amber-400">Areas to Improve</div>
-                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[#D1D5DB]">
-                  {interviewSession.scorecard.gaps.map((g, idx) => (
-                    <li key={idx}>{g}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {interviewSession.scorecard.citations.length > 0 && (
-              <div className="flex flex-wrap gap-2 border-t border-[#232832] pt-2">
-                {interviewSession.scorecard.citations.map((cit, idx) => (
-                  <button
-                    key={`${cit.file_path}-${idx}`}
-                    type="button"
-                    onClick={() => onOpenCitation(cit.file_path, cit.start_line, cit.end_line)}
-                    className="inline-flex items-center gap-1 font-mono text-[11px] text-sky-400 underline decoration-sky-500/50 underline-offset-2 hover:text-sky-300 cursor-pointer"
-                  >
-                    <FileCode2 className="h-3 w-3 shrink-0" />
-                    <span>{cit.file_path}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
         {loading && (
           <div className="rounded-lg border border-[#232832] bg-[#0D1015] px-3 py-2.5 text-xs text-[#9CA3AF]">
             Retrieving graph neighbors and source evidence...
@@ -1299,14 +1123,66 @@ export function ChatPanel({
               </pre>
             </div>
           )}
+        {/* Require user's own Gemini API key to use chat (diagrams/code stay free without a key) */}
+        {hasCustomGeminiKey === false && (
+          <div className="mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-2">
+            <div className="flex items-start gap-2 text-[11px] text-amber-300">
+              <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>Add your Google Gemini API key to use chat.</span>
+            </div>
+            {onQuickApplyGeminiKey ? (
+              <div className="flex gap-1.5">
+                <input
+                  type="password"
+                  value={inlineKey}
+                  onChange={(e) => setInlineKey(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (!inlineKey.trim() || inlineSubmitting) return;
+                      setInlineError(null);
+                      setInlineSubmitting(true);
+                      void onQuickApplyGeminiKey(inlineKey.trim()).then((errText) => {
+                        setInlineSubmitting(false);
+                        if (errText) setInlineError(errText);
+                        else setInlineKey('');
+                      });
+                    }
+                  }}
+                  placeholder="Paste AIza... Gemini API key"
+                  aria-label="Chat Gemini API key"
+                  className="min-w-0 flex-1 rounded border border-[#232832] bg-[#0B0D10] px-2 py-1 font-mono text-[11px] text-[#E6E9EF] placeholder-[#6B7280] focus:border-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={inlineSubmitting || !inlineKey.trim()}
+                  onClick={async () => {
+                    if (!inlineKey.trim() || inlineSubmitting) return;
+                    setInlineError(null);
+                    setInlineSubmitting(true);
+                    const errText = await onQuickApplyGeminiKey(inlineKey.trim());
+                    setInlineSubmitting(false);
+                    if (errText) setInlineError(errText);
+                    else setInlineKey('');
+                  }}
+                  className="shrink-0 rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
+                >
+                  {inlineSubmitting ? 'Saving...' : 'Save Key'}
+                </button>
+              </div>
+            ) : (
+              <Link to="/settings" className="inline-block text-[11px] text-sky-400 underline">
+                Open Settings to add Gemini key
+              </Link>
+            )}
+            {inlineError && <p className="text-[11px] text-rose-400">{inlineError}</p>}
+          </div>
+        )}
           <textarea
             ref={textareaRef}
             rows={2}
             value={input}
-            disabled={
-              interviewSession?.status === 'completed' ||
-              (interviewSession != null && interviewSession.questionsAsked > interviewSession.maxQuestions)
-            }
+            disabled={hasCustomGeminiKey === false}
             onChange={(e) => setInput(e.target.value)}
             onDragOver={(e) => {
               if (hasSnippetPayload(e.dataTransfer)) {
@@ -1322,24 +1198,17 @@ export function ChatPanel({
               }
             }}
             placeholder={
-              interviewSession?.status === 'completed'
-                ? 'Interview graded — start a new chat or interview to continue.'
-                : interviewSession && interviewSession.questionsAsked > interviewSession.maxQuestions
-                  ? 'All questions answered — click "End & Grade" above for your scorecard.'
-                  : isDraggingOver
-                    ? 'Drop code block here to attach...'
-                    : 'Ask about this repo, file, function, or drag code here...'
+              hasCustomGeminiKey === false
+                ? 'Add your Gemini API key above to use chat...'
+                : isDraggingOver
+                  ? 'Drop code block here to attach...'
+                  : 'Ask about this repo, file, function, or drag code here...'
             }
             className="w-full resize-none bg-transparent py-2 pl-3 pr-10 text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <button
             type="submit"
-            disabled={
-              loading ||
-              !input.trim() ||
-              interviewSession?.status === 'completed' ||
-              (interviewSession != null && interviewSession.questionsAsked > interviewSession.maxQuestions)
-            }
+            disabled={loading || !input.trim() || hasCustomGeminiKey === false}
             aria-label="Send question"
             className="absolute bottom-2 right-2 rounded bg-sky-500 p-1.5 text-[#0B0D10] hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
