@@ -3,7 +3,7 @@ import { parseGitHubUrl } from '../server/github.ts';
 import { analyzeRepositoryFiles } from '../server/analyzer.ts';
 import { buildKnowledgeGraph } from '../server/graph.ts';
 import { buildModuleDrilldownDiagram, generateAllDiagrams, generateAllDiagramsAsync } from '../server/diagrams.ts';
-import { retrieveRepositoryEvidence } from '../server/retriever.ts';
+import { retrieveRepositoryEvidence, selectInterviewEvidence } from '../server/retriever.ts';
 import type { AnalyzedRepoData } from '../server/repoStore.ts';
 
 describe('repository parsing, graph, diagrams, and retrieval pipeline', () => {
@@ -224,5 +224,9 @@ describe('repository parsing, graph, diagrams, and retrieval pipeline', () => {
     });
     expect(retrieved.evidenceBlocks.some((b) => b.includes('WelcomeCard'))).toBe(true);
     expect(retrieved.candidateCitations.some((c) => c.file_path === 'src/App.tsx')).toBe(true);
+
+    const interviewSlice = selectInterviewEvidence(repoData, 'architecture');
+    expect(interviewSlice.focusFiles.length).toBeGreaterThan(0);
+    expect(interviewSlice.evidenceBlocks.join('\n').length).toBeLessThanOrEqual(6_500);
   });
 });

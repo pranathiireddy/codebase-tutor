@@ -1,5 +1,5 @@
 import type { AnalyzedRepoData } from './repoStore.ts';
-import type { ChatCitation, ChatContext } from '../src/types/codebase.ts';
+import type { ChatCitation, ChatContext, InterviewFocus } from '../src/types/codebase.ts';
 
 export interface RetrievedEvidence {
   contextSummary: string;
@@ -286,5 +286,85 @@ export function retrieveRepositoryEvidence(
     contextSummary: overviewText,
     evidenceBlocks: blocks,
     candidateCitations: citations,
+  };
+}
+
+const MAX_INTERVIEW_EVIDENCE_CHARS = 6_000;
+
+export function selectInterviewEvidence(
+  repo: AnalyzedRepoData,
+  focus: InterviewFocus,
+  existingFocusFiles?: string[]
+): RetrievedEvidence & { focusFiles: string[] } {
+  const codeFiles = repo.analysis.filesMeta.filter(
+    (f) => f.role !== 'asset' && f.role !== 'documentation' && f.lineCount > 0 && Boolean(repo.analysis.fileContents[f.path])
+  );
+  const rolePriority: Record<InterviewFocus, string[]> = {
+    architecture: ['entry_point', 'backend', 'api_route', 'service', 'frontend', 'component'],
+    debugging: ['api_route', 'service', 'backend', 'component', 'entry_point'],
+    scaling: ['backend', 'database', 'service', 'api_route', 'infrastructure', 'entry_point'],
+    walkthrough: ['entry_point', 'frontend', 'backend', 'service', 'component'],
+  };
+  const preferredRoles = rolePriority[focus];
+
+  let pickedPaths: string[] = [];
+  if (existingFocusFiles && existingFocusFiles.length > 0) {
+    pickedPaths = existingFocusFiles.filter((p) => Boolean(repo.analysis.fileContents[p])).slice(0, 3);
+  }
+  if (pickedPaths.length === 0) {
+    const scored = codeFiles
+      .map((f) => {
+        const roleIdx = preferredRoles.indexOf(f.role);
+        const roleScore = roleIdx >= 0 ? (preferredRoles.length - roleIdx) * 10 : 0;
+        const symbolScore = Math.min(f.symbolIds.length, 8) * 2;
+        const entryBonus = f.isEntryPoint ? 8 : 0;
+        return { path: f.path, score: roleScore + symbolScore + entryBonus };
+      })
+      .sort((a, b) => b.score - a.score);
+    pickedPaths = scored.slice(0, 3).map((s) => s.path);
+  }
+  if (pickedPaths.length === 0) {
+    pickedPaths = repo.analysis.filesMeta
+      .filter((f) => Boolean(repo.analysis.fileContents[f.path]))
+      .slice(0, 2)
+      .map((f) => f.path);
+  }
+
+  const evidenceBlocks: string[] = [];
+  const candidateCitations: ChatCitation[] = [];
+  let usedChars = 0;
+
+  for (const filePath of pickedPaths) {
+    const content = repo.analysis.fileContents[filePath];
+    if (!content) continue;
+    const lines = content.split('\n');
+    const endLine = Math.min(lines.length, 75);
+    const snippet = sliceLines(content, 1, endLine);
+    const block = `### Focus File: ${filePath}:L1-${endLine}\n\`\`\`\n${snippet}\n\`\`\``;
+    if (usedChars + block.length > MAX_INTERVIEW_EVIDENCE_CHARS && evidenceBlocks.length > 0) break;
+    usedChars += block.length;
+    evidenceBlocks.push(block);
+    candidateCitations.push({
+      file_path: filePath,
+      start_line: 1,
+      end_line: endLine,
+      label: `${filePath}:L1-${endLine}`,
+    });
+  }
+
+  const entryPaths = repo.analysis.entryPoints.map((e) => e.file_path).slice(0, 3).join(', ') || 'none';
+  const contextSummary = [
+    `Repository: ${repo.record.fullName}`,
+    `Languages: ${repo.analysis.languages.map((l) => l.name).slice(0, 4).join(', ')}`,
+    `Frameworks: ${repo.analysis.frameworks.slice(0, 4).join(', ') || 'none'}`,
+    `Entry points: ${entryPaths}`,
+    `Interview focus files: ${pickedPaths.join(', ')}`,
+  ].join('\n');
+
+  return {
+    contextSummary,
+    evidenceBlocks,
+    candidateCitations,
+    focusFiles: pickedPaths,
   };
 }

@@ -9,6 +9,7 @@ import {
   getRepoStoreStats,
   getRepositoryRecord,
   listRepositories,
+  PONYTAIL_REPO_ID,
   PONYTAIL_REPO_URL,
   startRepositoryAnalysis,
   subscribeRepositoryEvents,
@@ -17,13 +18,17 @@ import { verifyGitHubToken } from './github.ts';
 import {
   generateGroundedExplanation,
   generateGroundedExplanationStream,
+  generateInterviewScorecard,
+  generateInterviewTurn,
   generateSpeechAudio,
+  getGeminiQuotaStatus,
   isServerGeminiKeyRejected,
   verifyGeminiApiKey,
 } from './gemini.ts';
 import { config } from './config.ts';
 import { buildTraceIndex, type TraceMatch } from './analyzer.ts';
 import { buildModuleDrilldownDiagram } from './diagrams.ts';
+import { buildWikiToc, generateAiWikiChapter, getWikiChapter } from './wiki.ts';
 import {
   consumeGeminiDailyQuota,
   countOAuthAccountsForUser,
@@ -31,8 +36,10 @@ import {
   changePasswordAndRotateSession,
   clearFailedLogins,
   clearChats,
+  completeInterviewSession,
   completeTourStep,
   createChat,
+  createInterviewSession,
   createOAuthState,
   createOAuthUser,
   consumeOAuthState,
@@ -69,8 +76,12 @@ import {
   renameChat,
   revokeAllSessions,
   revokeSession,
+  getGeminiDailyUsage,
+  getInterviewSessionByChatId,
   saveChatExchange,
+  saveChatMessage,
   saveUserPreferences,
+  updateInterviewSessionProgress,
   type OAuthProvider,
   type UserApiKeyProvider,
   type ChatMessageRecord,
@@ -105,7 +116,14 @@ import {
   verifyDummyPassword,
   verifyPassword,
 } from './auth.ts';
-import type { ChatCitation, ChatContext, DiagramType, UserProfile } from '../src/types/codebase.ts';
+import type {
+  ChatCitation,
+  ChatContext,
+  DiagramType,
+  InterviewFocus,
+  InterviewLevel,
+  UserProfile,
+} from '../src/types/codebase.ts';
 import { getGitHubAuthorizationUrl, fetchGitHubIdentity, GitHubOAuthError } from './githubOAuth.ts';
 import { getGoogleAuthorizationUrl, fetchGoogleIdentity, GoogleOAuthError } from './googleOAuth.ts';
 import { decryptSecret, decryptUserApiKey, encryptSecret, encryptUserApiKey } from './secretCrypto.ts';
@@ -398,6 +416,12 @@ export function createApp(): express.Express {
     });
 
     app.get(`/api/auth/${provider}/start`, githubStartLimiter, optionalAuth, (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const secPurpose = `${req.get('Sec-Purpose') ?? ''} ${req.get('Purpose') ?? ''}`.toLowerCase();
+      if (secPurpose.includes('prefetch') || secPurpose.includes('prerender')) {
+        res.status(204).end();
+        return;
+      }
       const rawPurpose = req.query.purpose;
       if (rawPurpose !== undefined && rawPurpose !== 'login') {
         res.status(400).json({ error: `${spec.label} account linking must be started by an authenticated request.` });
@@ -408,7 +432,26 @@ export function createApp(): express.Express {
         res.status(503).json({ error: `${spec.label} sign-in is not configured.` });
         return;
       }
-      const redirectAfter = parseRelativeRedirect(req.query.redirect_after, '/workspace');
+      const configuredRedirectUri =
+        provider === 'google' ? config.googleRedirectUri : config.githubRedirectUri;
+      if (config.nodeEnv !== 'test' && configuredRedirectUri) {
+        try {
+          const callbackOrigin = new URL(configuredRedirectUri);
+          const reqHost = req.get('host');
+          if (reqHost && reqHost.toLowerCase() !== callbackOrigin.host.toLowerCase()) {
+            const canonicalStart = `${callbackOrigin.origin}${req.originalUrl}`;
+            if (req.query.mode === 'json') {
+              res.json({ authorizationUrl: canonicalStart });
+            } else {
+              res.redirect(canonicalStart);
+            }
+            return;
+          }
+        } catch {
+          // ignore malformed redirect URI here; getAuthorizationUrl handles validation
+        }
+      }
+      const redirectAfter = parseRelativeRedirect(req.query.redirect_after, '/');
       if (!redirectAfter) {
         res.status(400).json({ error: 'The redirect must be a relative path.' });
         return;
@@ -432,6 +475,10 @@ export function createApp(): express.Express {
       });
       spec.setStateCookie(res, state);
       audit(req, `${provider}_login_start`, auth?.user.id ?? null);
+      if (req.query.mode === 'json') {
+        res.json({ authorizationUrl });
+        return;
+      }
       res.redirect(authorizationUrl);
     });
 
@@ -481,6 +528,7 @@ export function createApp(): express.Express {
       githubCallbackLimiter,
       optionalAuth,
       async (req: Request, res: Response, next: NextFunction) => {
+        res.setHeader('Cache-Control', 'no-store');
         const stateValue = req.query.state;
         const cookieState = req.cookies?.[spec.cookieName];
         if (
@@ -586,7 +634,7 @@ export function createApp(): express.Express {
               provider
             );
             const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
-              ? '/workspace'
+              ? '/'
               : state.redirectAfter;
             completeOAuthLogin(req, res, provider, linked.user, successRedirect);
             return;
@@ -613,7 +661,7 @@ export function createApp(): express.Express {
           const concurrentLogin = findOAuthAccount(identity.providerUserId, provider);
           if (concurrentLogin) {
             const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
-              ? '/workspace'
+              ? '/'
               : state.redirectAfter;
             completeOAuthLogin(req, res, provider, concurrentLogin.user, successRedirect);
             return;
@@ -1031,8 +1079,44 @@ app.get('/api/repositories', optionalAuth, (_req: Request, res: Response) => {
   });
 });
 
+function buildGeminiQuotaPayload(userId: string) {
+  const userGeminiKey = getUserApiKey(userId, 'gemini');
+  const decryptedUserKey = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const serverKey = config.geminiApiKey ?? '';
+  const serverKeyEnabled = config.allowServerKey && Boolean(serverKey && serverKey !== 'MY_GEMINI_API_KEY');
+  const keySource: 'user' | 'server' | 'none' = decryptedUserKey
+    ? 'user'
+    : serverKeyEnabled
+      ? 'server'
+      : 'none';
+  const activeKey = decryptedUserKey ?? (serverKeyEnabled ? serverKey : undefined);
+  const live = activeKey ? getGeminiQuotaStatus(activeKey) : { state: 'unknown' as const };
+  const utcDate = new Date().toISOString().slice(0, 10);
+  const serverDailyUsed = getGeminiDailyUsage(userId, utcDate);
+  const serverDailyCap = config.serverKeyDailyCap;
+  const status =
+    keySource === 'none'
+      ? 'unconfigured'
+      : keySource === 'server' && serverDailyUsed >= serverDailyCap
+        ? 'exhausted'
+        : live.state;
+  const message =
+    keySource === 'server' && serverDailyUsed >= serverDailyCap
+      ? `Daily server Gemini request cap reached (${serverDailyUsed}/${serverDailyCap}). Add your own key or try tomorrow.`
+      : live.message;
+  return {
+    keySource,
+    status,
+    message,
+    updatedAt: live.updatedAt,
+    serverDailyUsed,
+    serverDailyCap,
+  };
+}
+
 // Settings status and user-scoped encrypted API keys
 app.get('/api/settings/status', requireAuth, (_req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
   const geminiKey = config.geminiApiKey ?? '';
   const githubTok = config.githubToken ?? '';
   res.json({
@@ -1043,6 +1127,34 @@ app.get('/api/settings/status', requireAuth, (_req: Request, res: Response) => {
       !isServerGeminiKeyRejected(geminiKey),
     serverGeminiRejected: isServerGeminiKeyRejected(),
     hasServerGithubToken: Boolean(githubTok),
+    geminiQuota: buildGeminiQuotaPayload(user.id),
+  });
+});
+
+app.post('/api/settings/gemini/quota-check', requireAuth, async (_req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const decryptedUserKey = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const serverKey = config.geminiApiKey ?? '';
+  const serverKeyEnabled = config.allowServerKey && Boolean(serverKey && serverKey !== 'MY_GEMINI_API_KEY');
+  const keyToTest = decryptedUserKey ?? (serverKeyEnabled ? serverKey : undefined);
+
+  if (!keyToTest) {
+    res.json({
+      valid: false,
+      error: 'No Gemini API key is configured. Save your Gemini API key below.',
+      geminiQuota: buildGeminiQuotaPayload(user.id),
+    });
+    return;
+  }
+
+  const verification = await verifyGeminiApiKey(keyToTest, userGeminiKey?.model ?? undefined);
+  res.json({
+    valid: verification.valid,
+    model: verification.model,
+    note: verification.note,
+    error: verification.error,
+    geminiQuota: buildGeminiQuotaPayload(user.id),
   });
 });
 
@@ -1165,14 +1277,22 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
     const defaultOwner = getUserKey(user.id, 'github_owner');
     const repositoryInput =
       defaultOwner && !url.includes('/') && !url.includes(':') ? `${defaultOwner}/${url}` : url;
+    const parsedRepo = parseGitHubUrl(repositoryInput);
+    const isFeaturedDemoRepo =
+      `${parsedRepo.owner.toLowerCase()}__${parsedRepo.name.toLowerCase()}` === PONYTAIL_REPO_ID;
+    if (!isFeaturedDemoRepo && !getUserApiKey(user.id, 'gemini')) {
+      res.status(400).json({
+        error: 'Enter and save your Google Gemini API key before analyzing a new repository.',
+      });
+      return;
+    }
     const userGitHubToken = getUserKey(user.id, 'github');
     let githubToken = userGitHubToken;
     if (!githubToken) {
-      const repository = parseGitHubUrl(repositoryInput);
       githubToken = await getGitHubAppTokenForRepository(
         user.id,
-        repository.owner,
-        repository.name
+        parsedRepo.owner,
+        parsedRepo.name
       );
     }
     const record = await startRepositoryAnalysis(repositoryInput, {
@@ -1946,6 +2066,355 @@ app.post('/api/chats/:chatId/messages/stream', requireAuth, async (req: Request,
       res.write(`event: error\ndata: ${JSON.stringify({ error: message })}\n\n`);
     }
     res.end();
+  }
+});
+
+const INTERVIEW_FOCUSES = new Set<InterviewFocus>(['architecture', 'debugging', 'scaling', 'walkthrough']);
+const INTERVIEW_LEVELS = new Set<InterviewLevel>(['junior', 'mid', 'senior']);
+
+app.post('/api/interviews', requireAuth, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const body = req.body as {
+    repositoryId?: string;
+    focus?: string;
+    level?: string;
+    maxQuestions?: number;
+  };
+  const repositoryId = typeof body.repositoryId === 'string' ? body.repositoryId.trim() : '';
+  const focus: InterviewFocus = INTERVIEW_FOCUSES.has(body.focus as InterviewFocus)
+    ? (body.focus as InterviewFocus)
+    : 'architecture';
+  const level: InterviewLevel = INTERVIEW_LEVELS.has(body.level as InterviewLevel)
+    ? (body.level as InterviewLevel)
+    : 'mid';
+  const maxQuestions = Math.min(8, Math.max(3, Math.floor(Number(body.maxQuestions) || 5)));
+
+  const repo = getAnalyzedRepo(repositoryId, user.id);
+  if (!repo || repo.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready for an interview yet.' });
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
+    res.status(429).json({
+      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+    });
+    return;
+  }
+
+  try {
+    const turn = await generateInterviewTurn(
+      repo,
+      { focus, level, questionNumber: 1, maxQuestions, history: [] },
+      { apiKeyOverride, modelOverride }
+    );
+    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+
+    const now = Date.now();
+    const focusLabel = focus.charAt(0).toUpperCase() + focus.slice(1);
+    const levelLabel = level.charAt(0).toUpperCase() + level.slice(1);
+    const chat = createChat({
+      id: `chat_${crypto.randomUUID()}`,
+      userId: user.id,
+      repositoryId,
+      title: `Interview · ${focusLabel} (${levelLabel})`,
+      now,
+    });
+    const session = createInterviewSession({
+      id: `int_${crypto.randomUUID()}`,
+      chatId: chat.id,
+      userId: user.id,
+      repositoryId,
+      focus,
+      level,
+      maxQuestions,
+      questionsAsked: 1,
+      focusFiles: turn.focusFiles,
+      now,
+    });
+    const openingRecord = saveChatMessage(user.id, chat.id, {
+      id: `msg_${crypto.randomUUID()}`,
+      role: 'assistant',
+      content: turn.answer,
+      contextLabel: `Interview Q1/${maxQuestions} · ${focusLabel}`,
+      citations: turn.citations,
+      confidence: turn.confidenceSummary,
+      createdAt: now,
+    });
+
+    res.status(201).json({
+      chat,
+      session,
+      openingMessage: openingRecord ? serializeChatMessage(openingRecord) : undefined,
+      modelUsed: turn.modelUsed,
+    });
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to start interview session.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/chats/:chatId/interview', requireAuth, (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const chatId = String(req.params.chatId);
+  const chat = getChat(user.id, chatId);
+  if (!chat) {
+    res.status(404).json({ error: 'Chat not found.' });
+    return;
+  }
+  const session = getInterviewSessionByChatId(user.id, chatId) ?? null;
+  res.json({ session });
+});
+
+app.post('/api/interviews/:chatId/answer', requireAuth, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const chatId = String(req.params.chatId);
+  const { answer } = req.body as { answer?: string };
+  if (!answer || typeof answer !== 'string' || !answer.trim()) {
+    res.status(400).json({ error: 'Answer text is required.' });
+    return;
+  }
+  const trimmedAnswer = answer.trim().slice(0, 6000);
+  const session = getInterviewSessionByChatId(user.id, chatId);
+  if (!session) {
+    res.status(404).json({ error: 'Interview session not found.' });
+    return;
+  }
+  if (session.status === 'completed') {
+    res.status(409).json({ error: 'This interview session is already completed.' });
+    return;
+  }
+  if (session.questionsAsked > session.maxQuestions) {
+    res.status(409).json({ error: 'All interview questions have been answered. Click End & Grade to view your scorecard.' });
+    return;
+  }
+  const repo = getAnalyzedRepo(session.repositoryId, user.id);
+  if (!repo || repo.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready.' });
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
+    res.status(429).json({
+      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+    });
+    return;
+  }
+
+  const nextQuestionNumber = session.questionsAsked + 1;
+  const history = getChatPromptHistory(user.id, chatId, 10, 8000) ?? [];
+
+  try {
+    const turn = await generateInterviewTurn(
+      repo,
+      {
+        focus: session.focus,
+        level: session.level,
+        questionNumber: nextQuestionNumber,
+        maxQuestions: session.maxQuestions,
+        focusFiles: session.focusFiles,
+        history,
+        userAnswer: trimmedAnswer,
+      },
+      { apiKeyOverride, modelOverride }
+    );
+    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+
+    const now = Date.now();
+    const label =
+      nextQuestionNumber > session.maxQuestions
+        ? 'Interview Complete · Ready to Grade'
+        : `Interview Q${nextQuestionNumber}/${session.maxQuestions}`;
+    const saved = saveChatExchange(
+      user.id,
+      chatId,
+      {
+        id: `msg_${crypto.randomUUID()}`,
+        role: 'user',
+        content: trimmedAnswer,
+        contextLabel: `Answer to Q${session.questionsAsked}`,
+        createdAt: now,
+      },
+      {
+        id: `msg_${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: turn.answer,
+        contextLabel: label,
+        citations: turn.citations,
+        confidence: turn.confidenceSummary,
+        createdAt: now + 1,
+      }
+    );
+    const updatedSession =
+      updateInterviewSessionProgress(
+        user.id,
+        chatId,
+        nextQuestionNumber,
+        now + 1
+      ) ?? session;
+
+    res.json({
+      session: updatedSession,
+      readyToGrade: nextQuestionNumber > session.maxQuestions,
+      userMessage: saved ? serializeChatMessage(saved.userMessage) : undefined,
+      assistantMessage: saved ? serializeChatMessage(saved.assistantMessage) : undefined,
+      modelUsed: turn.modelUsed,
+    });
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to process interview answer.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/interviews/:chatId/grade', requireAuth, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const chatId = String(req.params.chatId);
+  const session = getInterviewSessionByChatId(user.id, chatId);
+  if (!session) {
+    res.status(404).json({ error: 'Interview session not found.' });
+    return;
+  }
+  if (session.status === 'completed' && session.scorecard) {
+    res.json({ session, scorecard: session.scorecard });
+    return;
+  }
+  const repo = getAnalyzedRepo(session.repositoryId, user.id);
+  if (!repo || repo.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready.' });
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
+    res.status(429).json({
+      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+    });
+    return;
+  }
+
+  const history = getChatPromptHistory(user.id, chatId, 16, 12000) ?? [];
+  try {
+    const { scorecard, modelUsed } = await generateInterviewScorecard(
+      repo,
+      {
+        focus: session.focus,
+        level: session.level,
+        focusFiles: session.focusFiles,
+        history,
+      },
+      { apiKeyOverride, modelOverride }
+    );
+    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+    const completed = completeInterviewSession(user.id, chatId, scorecard, Date.now()) ?? {
+      ...session,
+      status: 'completed' as const,
+      scorecard,
+    };
+    res.json({ session: completed, scorecard, modelUsed });
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to grade interview session.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/repositories/:id/wiki', optionalAuth, (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const user = getRequestUser(res);
+  const data = getAnalyzedRepo(id, user?.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository analysis is not ready.' });
+    return;
+  }
+  res.json({ chapters: buildWikiToc(data) });
+});
+
+app.get('/api/repositories/:id/wiki/:chapterId', optionalAuth, (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const chapterId = String(req.params.chapterId);
+  const user = getRequestUser(res);
+  const data = getAnalyzedRepo(id, user?.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository analysis is not ready.' });
+    return;
+  }
+  const result = getWikiChapter(data, chapterId);
+  if (!result) {
+    res.status(404).json({ error: 'Wiki chapter not found.' });
+    return;
+  }
+  res.json(result);
+});
+
+app.post('/api/repositories/:id/wiki/:chapterId/generate', requireAuth, async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const chapterId = String(req.params.chapterId);
+  const user = getRequestUser(res)!;
+  const data = getAnalyzedRepo(id, user.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository analysis is not ready.' });
+    return;
+  }
+
+  const existing = getWikiChapter(data, chapterId);
+  if (!existing) {
+    res.status(404).json({ error: 'Wiki chapter not found.' });
+    return;
+  }
+  if (existing.page.generatedBy === 'gemini') {
+    res.json(existing);
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
+    res.status(429).json({
+      error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.',
+    });
+    return;
+  }
+
+  try {
+    const generated = await generateAiWikiChapter(data, chapterId, { apiKeyOverride, modelOverride });
+    if (!generated) {
+      refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+      res.status(404).json({ error: 'Wiki chapter not found.' });
+      return;
+    }
+    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+    res.json(generated);
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to generate AI wiki chapter.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
   }
 });
 

@@ -33,7 +33,16 @@ function AuthRedirectHandler() {
       setSession(null);
       navigate('/login', { replace: true });
     });
-    return () => setUnauthorizedHandler(undefined);
+    const preventPageZoom = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('wheel', preventPageZoom, { passive: false });
+    return () => {
+      setUnauthorizedHandler(undefined);
+      window.removeEventListener('wheel', preventPageZoom);
+    };
   }, [navigate, setSession]);
 
   return null;

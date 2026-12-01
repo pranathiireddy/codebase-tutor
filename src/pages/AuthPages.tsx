@@ -8,10 +8,10 @@ import type { UserProfile } from '../types/codebase';
 
 function resolvePostAuthDestination(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from;
-  if (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//')) {
+  if (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && from !== '/login' && from !== '/signup') {
     return from;
   }
-  return '/workspace/dietrichgebert__ponytail';
+  return '/';
 }
 
 function GoogleIcon() {
@@ -52,6 +52,8 @@ function GitHubIcon() {
 function OAuthSignInOptions({ redirectAfter }: { redirectAfter: string }) {
   const [githubEnabled, setGithubEnabled] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [startingProvider, setStartingProvider] = useState<'google' | 'github' | null>(null);
+  const [oauthStartError, setOauthStartError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -75,26 +77,53 @@ function OAuthSignInOptions({ redirectAfter }: { redirectAfter: string }) {
     };
   }, []);
 
+  const beginOAuth = async (provider: 'google' | 'github') => {
+    if (startingProvider) return;
+    setStartingProvider(provider);
+    setOauthStartError(null);
+    const startUrl = `/api/auth/${provider}/start?mode=json&redirect_after=${encodeURIComponent(redirectAfter)}`;
+    try {
+      const res = await apiFetch(startUrl, { cache: 'no-store' });
+      const data = await safeJson<{ authorizationUrl?: string; error?: string }>(res);
+      if (!res.ok || !data.authorizationUrl) {
+        throw new Error(data.error || `Unable to start ${provider === 'google' ? 'Google' : 'GitHub'} sign-in.`);
+      }
+      window.location.assign(data.authorizationUrl);
+    } catch (err) {
+      setStartingProvider(null);
+      setOauthStartError(err instanceof Error ? err.message : 'Unable to start sign-in. Please try again.');
+    }
+  };
+
   if (!githubEnabled && !googleEnabled) return null;
   return (
     <div className="space-y-2.5 border-t border-[#232832] pt-4">
+      {oauthStartError && (
+        <div className="rounded border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-300">
+          {oauthStartError}
+        </div>
+      )}
       {googleEnabled && (
-        <a
-          href={`/api/auth/google/start?redirect_after=${encodeURIComponent(redirectAfter)}`}
-          className="flex w-full items-center justify-center gap-2 rounded-md border border-[#3B414D] bg-[#0B0D10] px-4 py-2.5 text-xs font-semibold text-[#E6E9EF] transition-colors hover:border-sky-500 hover:text-sky-300"
+        <button
+          type="button"
+          disabled={startingProvider !== null}
+          onClick={() => void beginOAuth('google')}
+          className="flex w-full items-center justify-center gap-2 rounded-md border border-[#3B414D] bg-[#0B0D10] px-4 py-2.5 text-xs font-semibold text-[#E6E9EF] transition-colors hover:border-sky-500 hover:text-sky-300 disabled:opacity-60 cursor-pointer"
         >
           <GoogleIcon />
-          <span>Continue with Google</span>
-        </a>
+          <span>{startingProvider === 'google' ? 'Connecting to Google...' : 'Continue with Google'}</span>
+        </button>
       )}
       {githubEnabled && (
-        <a
-          href={`/api/auth/github/start?redirect_after=${encodeURIComponent(redirectAfter)}`}
-          className="flex w-full items-center justify-center gap-2 rounded-md border border-[#3B414D] bg-[#0B0D10] px-4 py-2.5 text-xs font-semibold text-[#E6E9EF] transition-colors hover:border-sky-500 hover:text-sky-300"
+        <button
+          type="button"
+          disabled={startingProvider !== null}
+          onClick={() => void beginOAuth('github')}
+          className="flex w-full items-center justify-center gap-2 rounded-md border border-[#3B414D] bg-[#0B0D10] px-4 py-2.5 text-xs font-semibold text-[#E6E9EF] transition-colors hover:border-sky-500 hover:text-sky-300 disabled:opacity-60 cursor-pointer"
         >
           <GitHubIcon />
-          <span>Continue with GitHub</span>
-        </a>
+          <span>{startingProvider === 'github' ? 'Connecting to GitHub...' : 'Continue with GitHub'}</span>
+        </button>
       )}
       <p className="text-center text-[11px] text-[#9CA3AF]">
         We only read your name, avatar and verified email
@@ -133,13 +162,19 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { setSession } = useApp();
+  const { user, setSession } = useApp();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const postLoginPath = resolvePostAuthDestination(location.state);
+
+  useEffect(() => {
+    if (user) {
+      navigate(postLoginPath, { replace: true });
+    }
+  }, [user, navigate, postLoginPath]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,7 +263,7 @@ export function LoginPage() {
             </button>
           </form>
 
-          <OAuthSignInOptions redirectAfter={postLoginPath === '/workspace/dietrichgebert__ponytail' ? '/login' : postLoginPath} />
+          <OAuthSignInOptions redirectAfter={postLoginPath} />
 
           <p className="text-center text-xs text-[#9CA3AF]">
             New to Plupus?{' '}
@@ -246,7 +281,7 @@ export function SignupPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { setSession } = useApp();
+  const { user, setSession } = useApp();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('Student');
@@ -255,6 +290,12 @@ export function SignupPage() {
   const [loading, setLoading] = useState(false);
 
   const postSignupPath = resolvePostAuthDestination(location.state);
+
+  useEffect(() => {
+    if (user) {
+      navigate(postSignupPath, { replace: true });
+    }
+  }, [user, navigate, postSignupPath]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -379,7 +420,7 @@ export function SignupPage() {
             </button>
           </form>
 
-          <OAuthSignInOptions redirectAfter="/signup" />
+          <OAuthSignInOptions redirectAfter={postSignupPath} />
 
           <p className="text-center text-xs text-[#9CA3AF]">
             Already have an account?{' '}

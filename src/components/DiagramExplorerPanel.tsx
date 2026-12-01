@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
-  Background,
   Controls,
   MiniMap,
   Handle,
@@ -10,6 +9,7 @@ import {
   type Node,
   type Edge,
   type NodeProps,
+  type ReactFlowInstance,
 } from '@xyflow/react';
 import {
   Search,
@@ -36,6 +36,7 @@ import type {
   ExtractedSymbol,
 } from '../types/codebase';
 import { apiFetch, safeJson } from '../utils/api';
+import { useApp } from '../context/AppContext';
 import { MermaidDiagram } from './MermaidDiagram';
 
 interface DiagramExplorerPanelProps {
@@ -87,7 +88,7 @@ function ArchitectureNode({ data }: NodeProps<Node<CustomNodeData>>) {
       title={visual.description}
       className={`min-w-[200px] max-w-[240px] rounded-lg border px-3 py-2.5 transition-all ${
         isSelected
-          ? 'border-sky-500 bg-white shadow-sm ring-1 ring-sky-500/30'
+          ? 'border-sky-500 bg-[#141820] shadow-sm ring-1 ring-sky-500/40 dark:border-white/70 dark:ring-white/30'
           : isPathHighlighted
             ? 'border-sky-500/70 bg-[#131B26]'
             : 'border-[#262C38] bg-[#141820] hover:border-[#3A4354]'
@@ -387,6 +388,7 @@ export function DiagramExplorerPanel({
   onOpenCodeLocation,
   onAskAboutDiagramItem,
 }: DiagramExplorerPanelProps) {
+  const { appTheme } = useApp();
   const [diagram, setDiagram] = useState<DiagramPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -399,13 +401,49 @@ export function DiagramExplorerPanel({
     outgoing: DiagramVisualEdge[];
   } | null>(null);
   const [diagramSearch, setDiagramSearch] = useState('');
-  const [viewMode, setViewMode] = useState<'interactive' | 'mermaid'>('interactive');
+  const defaultViewModeFor = (type: DiagramType): 'interactive' | 'mermaid' =>
+    type === 'sequence' || type === 'class_diagram' ? 'mermaid' : 'interactive';
+  const [viewMode, setViewMode] = useState<'interactive' | 'mermaid'>(() => defaultViewModeFor(activeDiagramType));
   const [activeScenarioIdx, setActiveScenarioIdx] = useState(0);
   const [showGraphHelp, setShowGraphHelp] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [drilldownModule, setDrilldownModule] = useState<{ id: string; label: string } | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const rfInstanceRef = useRef<ReactFlowInstance<Node<CustomNodeData>, Edge> | null>(null);
+  const rfWrapperRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setViewMode(defaultViewModeFor(activeDiagramType));
+  }, [activeDiagramType]);
+
+  useEffect(() => {
+    const el = rfWrapperRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const inst = rfInstanceRef.current;
+      if (!inst) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const box = el.getBoundingClientRect();
+      const vp = inst.getViewport();
+      const scaleFactor = Math.exp(-e.deltaY * 0.0085);
+      const nextZoom = Math.min(2.5, Math.max(0.15, vp.zoom * scaleFactor));
+      const cursorX = e.clientX - box.left;
+      const cursorY = e.clientY - box.top;
+      const ratio = nextZoom / vp.zoom;
+      inst.setViewport({
+        x: cursorX - (cursorX - vp.x) * ratio,
+        y: cursorY - (cursorY - vp.y) * ratio,
+        zoom: nextZoom,
+      });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false, capture: true });
+    return () => {
+      el.removeEventListener('wheel', handleWheel, { capture: true });
+    };
+  }, [diagram?.id, viewMode, activeDiagramType, loading]);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -1101,17 +1139,24 @@ export function DiagramExplorerPanel({
               <MermaidDiagram code={diagram.mermaidCode} />
             </div>
           ) : (
+            <div ref={rfWrapperRef} className="h-full w-full">
             <ReactFlow
+              onInit={(inst) => {
+                rfInstanceRef.current = inst;
+              }}
               nodes={rfNodes}
               edges={rfEdges}
               nodeTypes={nodeTypes}
               fitView
               fitViewOptions={{ padding: 0.25 }}
               panOnScroll={true}
+              panOnScrollSpeed={1.6}
               panOnDrag={[1, 2, 0]}
               selectionOnDrag={false}
               zoomOnScroll={true}
               zoomOnPinch={true}
+              minZoom={0.15}
+              maxZoom={2.5}
               preventScrolling={false}
               onNodeClick={(_evt, node) => {
                 const visual = (node.data as CustomNodeData).visual;
@@ -1135,10 +1180,15 @@ export function DiagramExplorerPanel({
               }}
               proOptions={{ hideAttribution: true }}
             >
-              <Background color="#C8DDE8" gap={20} size={1} />
               <Controls />
-              {showMinimap && <MiniMap nodeColor="#B6D7E6" maskColor="rgba(244, 247, 249, 0.75)" />}
+              {showMinimap && (
+                <MiniMap
+                  nodeColor={appTheme === 'dark' ? '#3f3f46' : '#B6D7E6'}
+                  maskColor={appTheme === 'dark' ? 'rgba(9, 9, 11, 0.72)' : 'rgba(244, 247, 249, 0.75)'}
+                />
+              )}
             </ReactFlow>
+            </div>
           )}
           </div>
         </div>

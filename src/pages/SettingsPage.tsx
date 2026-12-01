@@ -20,11 +20,21 @@ import { useApp } from '../context/AppContext';
 import type { DiagramType } from '../types/codebase';
 import { apiFetch, safeJson } from '../utils/api';
 
+interface GeminiQuotaInfo {
+  keySource: 'user' | 'server' | 'none';
+  status: 'ok' | 'exhausted' | 'rejected' | 'unknown' | 'unconfigured';
+  message?: string;
+  updatedAt?: number;
+  serverDailyUsed: number;
+  serverDailyCap: number;
+}
+
 interface ServerKeyStatus {
   encryptionConfigured?: boolean;
   hasServerGeminiKey: boolean;
   serverGeminiRejected?: boolean;
   hasServerGithubToken: boolean;
+  geminiQuota?: GeminiQuotaInfo;
 }
 
 interface VerifyResponse {
@@ -81,6 +91,8 @@ export function SettingsPage() {
     preferences,
     updatePreferences,
     preferencesError,
+    appTheme,
+    setAppTheme,
     codeTheme,
     setCodeTheme,
     user,
@@ -106,6 +118,8 @@ export function SettingsPage() {
   const [savedKeys, setSavedKeys] = useState<SavedApiKey[]>([]);
   const [keysLoading, setKeysLoading] = useState(true);
   const [serverStatus, setServerStatus] = useState<ServerKeyStatus | null>(null);
+  const [checkingQuota, setCheckingQuota] = useState(false);
+  const [quotaCheckNote, setQuotaCheckNote] = useState<string | null>(null);
   const [githubSettings, setGithubSettings] = useState<GitHubSettingsStatus | null>(null);
   const [githubSettingsError, setGithubSettingsError] = useState<string | null>(null);
   const [githubActionError, setGithubActionError] = useState<string | null>(null);
@@ -125,6 +139,32 @@ export function SettingsPage() {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+
+  const handleCheckGeminiQuota = async () => {
+    setCheckingQuota(true);
+    setQuotaCheckNote(null);
+    try {
+      const res = await apiFetch('/api/settings/gemini/quota-check', { method: 'POST' });
+      const data = await safeJson<{
+        valid?: boolean;
+        model?: string;
+        error?: string;
+        geminiQuota?: GeminiQuotaInfo;
+      }>(res);
+      if (data.geminiQuota) {
+        setServerStatus((prev) => (prev ? { ...prev, geminiQuota: data.geminiQuota } : prev));
+      }
+      if (data.valid) {
+        setQuotaCheckNote(`Credits/quota active (${data.model ?? 'Gemini'}).`);
+      } else {
+        setQuotaCheckNote(data.error || 'Gemini quota check failed.');
+      }
+    } catch (error) {
+      setQuotaCheckNote(error instanceof Error ? error.message : 'Unable to check Gemini quota.');
+    } finally {
+      setCheckingQuota(false);
+    }
+  };
 
   const loadSavedKeys = async () => {
     const res = await apiFetch('/api/settings/keys');
@@ -874,6 +914,84 @@ export function SettingsPage() {
             </div>
           </div>
 
+          {serverStatus?.geminiQuota && (
+            <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-[#F3F4F6]">Gemini Credits &amp; Quota Status</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      serverStatus.geminiQuota.status === 'ok'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                        : serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+                          : 'border-[#232832] bg-[#161A21] text-[#9CA3AF]'
+                    }`}
+                  >
+                    {serverStatus.geminiQuota.status === 'ok'
+                      ? 'Active'
+                      : serverStatus.geminiQuota.status === 'exhausted'
+                        ? 'Out of Credits / Quota Exhausted (429)'
+                        : serverStatus.geminiQuota.status === 'rejected'
+                          ? 'Key Rejected'
+                          : serverStatus.geminiQuota.status === 'unconfigured'
+                            ? 'Not Configured'
+                            : 'Not Checked Yet'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={checkingQuota}
+                    onClick={() => void handleCheckGeminiQuota()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-2.5 py-1 text-[11px] font-medium text-[#E6E9EF] hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-50 cursor-pointer"
+                  >
+                    {checkingQuota && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>{checkingQuota ? 'Checking...' : 'Check Credits / Quota'}</span>
+                  </button>
+                  <a
+                    href="https://aistudio.google.com/usage"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] text-sky-400 underline underline-offset-2 hover:text-sky-300"
+                  >
+                    AI Studio Usage
+                  </a>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9CA3AF]">
+                <span>
+                  Active key:{' '}
+                  <strong className="text-[#D1D5DB]">
+                    {serverStatus.geminiQuota.keySource === 'user'
+                      ? 'Your Personal Gemini Key'
+                      : serverStatus.geminiQuota.keySource === 'server'
+                        ? 'Server Shared Key'
+                        : 'None'}
+                  </strong>
+                </span>
+                {serverStatus.geminiQuota.keySource === 'server' && (
+                  <span className="font-mono tabular-nums">
+                    Daily server usage: {serverStatus.geminiQuota.serverDailyUsed}/{serverStatus.geminiQuota.serverDailyCap}
+                  </span>
+                )}
+              </div>
+
+              {(quotaCheckNote || serverStatus.geminiQuota.message) && (
+                <p
+                  className={`text-[11px] ${
+                    serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
+                      ? 'text-rose-300'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  {quotaCheckNote ?? serverStatus.geminiQuota.message}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3 text-[11px] text-[#9CA3AF]">
             <div className="mb-2 font-medium text-[#D1D5DB]">
               {keysLoading ? 'Loading saved credentials...' : 'Saved credentials'}
@@ -1106,6 +1224,25 @@ export function SettingsPage() {
         {/* Workspace Display & Cache Settings */}
         <section className="space-y-5 rounded-xl border border-[#232832] bg-[#111419] p-6">
           <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="text-xs font-semibold text-[#F3F4F6]">App Theme</div>
+              <p className="text-[11px] text-[#9CA3AF]">Switch the entire Plupus interface between frosted light and dark glass.</p>
+            </div>
+            <ThemedSelect
+              ariaLabel="App Theme"
+              value={appTheme}
+              onChange={(val) => setAppTheme(val === 'dark' ? 'dark' : 'light')}
+              options={[
+                { value: 'light', label: 'Light (Icy Glass)' },
+                { value: 'dark', label: 'Dark (Black & Grey)' },
+              ]}
+              className="w-44 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
             <div>
               <div className="text-xs font-semibold text-[#F3F4F6]">Code Viewer Theme</div>
               <p className="text-[11px] text-[#9CA3AF]">Switch the source code editor box between light and dark.</p>

@@ -4,7 +4,13 @@ import Database from 'better-sqlite3';
 import { config } from '../config.ts';
 import { redactSecrets } from '../redaction.ts';
 import { runMigrations } from './migrate.ts';
-import type { DiagramType } from '../../src/types/codebase.ts';
+import type {
+  DiagramType,
+  InterviewFocus,
+  InterviewLevel,
+  InterviewScorecard,
+  InterviewSessionRecord,
+} from '../../src/types/codebase.ts';
 
 export interface StoredUser {
   id: string;
@@ -1284,6 +1290,13 @@ export function listPublicRepositoryIds(userId: string): string[] {
   return rows.map((row) => row.repository_id);
 }
 
+export function getGeminiDailyUsage(userId: string, utcDate: string): number {
+  const row = getDatabase()
+    .prepare('SELECT request_count FROM gemini_daily_usage WHERE user_id = ? AND utc_date = ?')
+    .get(userId, utcDate) as { request_count?: number } | undefined;
+  return Number(row?.request_count ?? 0);
+}
+
 export function consumeGeminiDailyQuota(userId: string, utcDate: string, cap: number): boolean {
   const db = getDatabase();
   const consume = db.transaction(() => {
@@ -1309,4 +1322,129 @@ export function refundGeminiDailyQuota(userId: string, utcDate: string): void {
       WHERE user_id = ? AND utc_date = ? AND request_count > 0
     `)
     .run(userId, utcDate);
+}
+
+function toInterviewSessionRecord(row: Record<string, unknown> | undefined): InterviewSessionRecord | undefined {
+  if (!row) return undefined;
+  let focusFiles: string[] = [];
+  let scorecard: InterviewScorecard | undefined;
+  try {
+    const parsed = JSON.parse(String(row.focus_files_json ?? '[]')) as unknown;
+    if (Array.isArray(parsed)) {
+      focusFiles = parsed.filter((v): v is string => typeof v === 'string');
+    }
+  } catch {
+    focusFiles = [];
+  }
+  if (typeof row.scorecard_json === 'string' && row.scorecard_json) {
+    try {
+      scorecard = JSON.parse(row.scorecard_json) as InterviewScorecard;
+    } catch {
+      scorecard = undefined;
+    }
+  }
+  return {
+    id: String(row.id),
+    chatId: String(row.chat_id),
+    repositoryId: String(row.repository_id),
+    focus: String(row.focus) as InterviewFocus,
+    level: String(row.level) as InterviewLevel,
+    maxQuestions: Number(row.max_questions),
+    questionsAsked: Number(row.questions_asked),
+    status: row.status === 'completed' ? 'completed' : 'active',
+    focusFiles,
+    scorecard,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export function createInterviewSession(input: {
+  id: string;
+  chatId: string;
+  userId: string;
+  repositoryId: string;
+  focus: InterviewFocus;
+  level: InterviewLevel;
+  maxQuestions: number;
+  questionsAsked: number;
+  focusFiles: string[];
+  now: number;
+}): InterviewSessionRecord {
+  getDatabase()
+    .prepare(`
+      INSERT INTO interview_sessions (
+        id, chat_id, user_id, repository_id, focus, level,
+        max_questions, questions_asked, status, focus_files_json,
+        scorecard_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?)
+    `)
+    .run(
+      input.id,
+      input.chatId,
+      input.userId,
+      input.repositoryId,
+      input.focus,
+      input.level,
+      input.maxQuestions,
+      input.questionsAsked,
+      JSON.stringify(input.focusFiles),
+      input.now,
+      input.now
+    );
+  return {
+    id: input.id,
+    chatId: input.chatId,
+    repositoryId: input.repositoryId,
+    focus: input.focus,
+    level: input.level,
+    maxQuestions: input.maxQuestions,
+    questionsAsked: input.questionsAsked,
+    status: 'active',
+    focusFiles: input.focusFiles,
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
+}
+
+export function getInterviewSessionByChatId(
+  userId: string,
+  chatId: string
+): InterviewSessionRecord | undefined {
+  const row = getDatabase()
+    .prepare('SELECT * FROM interview_sessions WHERE user_id = ? AND chat_id = ?')
+    .get(userId, chatId) as Record<string, unknown> | undefined;
+  return toInterviewSessionRecord(row);
+}
+
+export function updateInterviewSessionProgress(
+  userId: string,
+  chatId: string,
+  questionsAsked: number,
+  now: number
+): InterviewSessionRecord | undefined {
+  getDatabase()
+    .prepare(`
+      UPDATE interview_sessions
+      SET questions_asked = ?, updated_at = ?
+      WHERE user_id = ? AND chat_id = ?
+    `)
+    .run(questionsAsked, now, userId, chatId);
+  return getInterviewSessionByChatId(userId, chatId);
+}
+
+export function completeInterviewSession(
+  userId: string,
+  chatId: string,
+  scorecard: InterviewScorecard,
+  now: number
+): InterviewSessionRecord | undefined {
+  getDatabase()
+    .prepare(`
+      UPDATE interview_sessions
+      SET status = 'completed', scorecard_json = ?, updated_at = ?
+      WHERE user_id = ? AND chat_id = ?
+    `)
+    .run(JSON.stringify(scorecard), now, userId, chatId);
+  return getInterviewSessionByChatId(userId, chatId);
 }

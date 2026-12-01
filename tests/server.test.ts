@@ -1252,6 +1252,24 @@ describe('reliability and parser safety fixes', () => {
       .get('/chat-owner/chat-repo/tar.gz/abc1234')
       .reply(200, gz);
 
+    // Analyzing a new repository requires a saved Gemini API key
+    const blockedAnalyze = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/chat-owner/chat-repo',
+    });
+    expect(blockedAnalyze.status).toBe(400);
+    expect(blockedAnalyze.body.error).toMatch(/gemini api key/i);
+
+    const saveKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .put('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', saveKeyCsrf)
+          .send({ value: 'AIzaTestAnalyzeKey123456', model: 'gemini-2.5-flash' })
+      ).status
+    ).toBe(200);
+
     const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
       url: 'https://github.com/chat-owner/chat-repo',
     });
@@ -1259,11 +1277,22 @@ describe('reliability and parser safety fixes', () => {
     const repoId = analyzeRes.body.repository.id as string;
 
     // Wait briefly for in-memory analysis to become ready
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       const check = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
       if (check.body.repository?.stage === 'ready') break;
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 50));
     }
+
+    // Remove the Gemini key before testing chat failure cleanup
+    const delKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .delete('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', delKeyCsrf)
+      ).status
+    ).toBe(200);
 
     const chatRes = await postWithCsrf(agent, '/api/chats', {
       repositoryId: repoId,
@@ -1369,6 +1398,17 @@ describe('reliability and parser safety fixes', () => {
       .get('/trace-owner/trace-repo/tar.gz/cafebabe')
       .reply(200, gz);
 
+    const saveTraceKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .put('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', saveTraceKeyCsrf)
+          .send({ value: 'AIzaTestTraceKey123456', model: 'gemini-2.5-flash' })
+      ).status
+    ).toBe(200);
+
     const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
       url: 'https://github.com/trace-owner/trace-repo',
     });
@@ -1411,5 +1451,41 @@ describe('reliability and parser safety fixes', () => {
     expect(sseRes.status).toBe(200);
     expect(sseRes.headers['content-type']).toContain('text/event-stream');
     expect(sseRes.text).toContain('"stage":"ready"');
+
+    // Remove the Gemini key before verifying interview 503 no-orphan behavior
+    const delTraceKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .delete('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', delTraceKeyCsrf)
+      ).status
+    ).toBe(200);
+
+    // Interview mode fails cleanly with 503 when Gemini key is unavailable and does not create orphan chats
+    const beforeChats = database.listChatsForRepository(user.id, repoId).length;
+    const interviewFailRes = await postWithCsrf(agent, '/api/interviews', {
+      repositoryId: repoId,
+      focus: 'architecture',
+      level: 'mid',
+      maxQuestions: 5,
+    });
+    expect(interviewFailRes.status).toBe(503);
+    expect(database.listChatsForRepository(user.id, repoId).length).toBe(beforeChats);
+
+    // Code Wiki TOC & 0-token static chapter retrieval
+    const wikiTocRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/wiki`);
+    expect(wikiTocRes.status).toBe(200);
+    expect(Array.isArray(wikiTocRes.body.chapters)).toBe(true);
+    expect(wikiTocRes.body.chapters.some((c: { id: string }) => c.id === 'overview')).toBe(true);
+
+    const wikiOverviewRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/wiki/overview`);
+    expect(wikiOverviewRes.status).toBe(200);
+    expect(wikiOverviewRes.body.page?.generatedBy).toBe('static');
+    expect(wikiOverviewRes.body.page?.markdown).toContain('Architecture Overview');
+
+    const wikiMissingRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/wiki/does-not-exist`);
+    expect(wikiMissingRes.status).toBe(404);
   });
 });

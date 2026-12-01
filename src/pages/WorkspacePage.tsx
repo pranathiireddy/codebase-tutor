@@ -10,9 +10,12 @@ import {
   Loader2,
   AlertCircle,
   ExternalLink,
-  Files,
+  FolderTree,
+  GraduationCap,
   MessageSquare,
+  Moon,
   Settings,
+  Sun,
 } from 'lucide-react';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileExplorerPanel } from '../components/FileExplorerPanel';
@@ -33,6 +36,9 @@ import type {
   ChatRecord,
   CodeAttachment,
   DiagramType,
+  InterviewFocus,
+  InterviewLevel,
+  InterviewSessionRecord,
   DiagramVisualEdge,
   DiagramVisualNode,
   ExtractedSymbol,
@@ -43,7 +49,7 @@ import type {
   RepositoryRecord,
 } from '../types/codebase';
 
-type ExplorationMode = 'overview' | 'code' | 'diagrams';
+type ExplorationMode = 'overview' | 'code' | 'diagrams' | 'interview';
 
 function formatRepoIdLabel(repoId: string): string {
   const parts = repoId.split('__');
@@ -56,7 +62,7 @@ function formatRepoIdLabel(repoId: string): string {
 export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const { repositoryId } = useParams<{ repositoryId?: string }>();
   const navigate = useNavigate();
-  const { preferences, user, setCredentialStatus } = useApp();
+  const { preferences, user, setCredentialStatus, appTheme, setAppTheme } = useApp();
 
   const targetRepoId = repositoryId || 'dietrichgebert__ponytail';
   const [hasCustomGeminiKey, setHasCustomGeminiKey] = useState(false);
@@ -136,7 +142,32 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const [completedTourSteps, setCompletedTourSteps] = useState<Set<number>>(new Set());
   const [progressError, setProgressError] = useState<string | null>(null);
   const [workspaceHistoryLoaded, setWorkspaceHistoryLoaded] = useState(false);
+  const [interviewSession, setInterviewSession] = useState<InterviewSessionRecord | null>(null);
+  const [interviewBusy, setInterviewBusy] = useState(false);
   const activeChatIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (readOnly || !activeChatId) {
+      setInterviewSession(null);
+      return;
+    }
+    let cancelled = false;
+    void apiFetch(`/api/chats/${encodeURIComponent(activeChatId)}/interview`)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const json = await safeJson<{ session?: InterviewSessionRecord | null }>(res);
+        return json.session ?? null;
+      })
+      .then((session) => {
+        if (!cancelled) setInterviewSession(session);
+      })
+      .catch(() => {
+        if (!cancelled) setInterviewSession(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChatId, readOnly]);
 
   // Quick import modal
   const [showImportModal, setShowImportModal] = useState(false);
@@ -1066,9 +1097,27 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           modelUsed?: string;
           userMessage?: ChatMessage;
           assistantMessage?: ChatMessage;
+          session?: InterviewSessionRecord;
           error?: string;
         } = {};
 
+        const isActiveInterview =
+          interviewSession && interviewSession.chatId === chatId && interviewSession.status === 'active';
+
+        if (isActiveInterview) {
+          const interviewRes = await apiFetch(`/api/interviews/${encodeURIComponent(chatId)}/answer`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ answer: question }),
+          });
+          json = await safeJson<typeof json>(interviewRes);
+          if (!interviewRes.ok) {
+            throw new Error(json.error || 'Unable to process interview answer.');
+          }
+          if (json.session) {
+            setInterviewSession(json.session);
+          }
+        } else {
         const streamRes = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages/stream`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1138,6 +1187,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             throw new Error(json.error || 'Unable to generate explanation.');
           }
         }
+        }
 
         if (!json.userMessage || !json.assistantMessage) {
           throw new Error('The server returned an incomplete chat response.');
@@ -1190,8 +1240,69 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
       navigate,
       createChat,
       apiFetch,
+      interviewSession,
     ]
   );
+
+  const handleStartInterview = useCallback(
+    async (focus: InterviewFocus, level: InterviewLevel, maxQuestions: number) => {
+      if (readOnly || !repository || repository.stage !== 'ready') return;
+      setInterviewBusy(true);
+      setChatError(null);
+      try {
+        const res = await apiFetch('/api/interviews', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repositoryId: targetRepoId, focus, level, maxQuestions }),
+        });
+        const payload = await safeJson<{
+          chat?: ChatRecord;
+          session?: InterviewSessionRecord;
+          openingMessage?: ChatMessage;
+          error?: string;
+        }>(res);
+        if (!res.ok || !payload.chat || !payload.session) {
+          throw new Error(payload.error || 'Unable to start interview session.');
+        }
+        setChats((current) => [payload.chat!, ...current.filter((c) => c.id !== payload.chat!.id)]);
+        activeChatIdRef.current = payload.chat.id;
+        setActiveChatId(payload.chat.id);
+        setInterviewSession(payload.session);
+        setMessages(payload.openingMessage ? [payload.openingMessage] : []);
+        setHasMoreMessages(false);
+        setNextMessageCursor(undefined);
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : 'Unable to start interview session.');
+      } finally {
+        setInterviewBusy(false);
+      }
+    },
+    [readOnly, repository, targetRepoId]
+  );
+
+  const handleGradeInterview = useCallback(async () => {
+    const chatId = activeChatIdRef.current;
+    if (readOnly || !chatId || !interviewSession) return;
+    setInterviewBusy(true);
+    setChatError(null);
+    try {
+      const res = await apiFetch(`/api/interviews/${encodeURIComponent(chatId)}/grade`, {
+        method: 'POST',
+      });
+      const payload = await safeJson<{
+        session?: InterviewSessionRecord;
+        error?: string;
+      }>(res);
+      if (!res.ok || !payload.session) {
+        throw new Error(payload.error || 'Unable to grade interview session.');
+      }
+      setInterviewSession(payload.session);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to grade interview session.');
+    } finally {
+      setInterviewBusy(false);
+    }
+  }, [readOnly, interviewSession]);
 
   const handleQuickApplyGeminiKey = useCallback(
     async (apiKey: string, retryQuestion?: string): Promise<string | null> => {
@@ -1521,7 +1632,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                   : 'bg-sky-500/15 text-sky-300'
               }`}
             >
-              <Files className="h-4 w-4" />
+              <FolderTree className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -1537,11 +1648,34 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             >
               <MessageSquare className="h-4 w-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => setExplorationMode('interview')}
+              title="Interview Mode"
+              aria-label="Interview Mode"
+              aria-pressed={explorationMode === 'interview'}
+              className={`rounded-md p-2 transition-colors cursor-pointer ${
+                explorationMode === 'interview'
+                  ? 'bg-sky-500/15 text-sky-300'
+                  : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
+              }`}
+            >
+              <GraduationCap className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAppTheme(appTheme === 'dark' ? 'light' : 'dark')}
+              title={appTheme === 'dark' ? 'Switch to Light Mode (Icy Glass)' : 'Switch to Dark Mode'}
+              aria-label={appTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="mt-auto rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300 transition-colors cursor-pointer"
+            >
+              {appTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
             <Link
               to="/settings"
               title="Settings"
               aria-label="Settings"
-              className="mt-auto rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300"
+              className="rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300"
             >
               <Settings className="h-4 w-4" />
             </Link>
@@ -1592,6 +1726,10 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 onExportChat={(chatId, format) => void exportChat(chatId, format)}
                 onLoadOlderMessages={() => void loadOlderMessages()}
                 onOpenCitation={(fp, s, e) => openCodeLocation(fp, s, e)}
+                interviewSession={interviewSession}
+                interviewBusy={interviewBusy}
+                onStartInterview={handleStartInterview}
+                onGradeInterview={handleGradeInterview}
                 onTraceCode={handleTraceCode}
               />}
             </div>
@@ -1651,7 +1789,17 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 </div>
               }
             >
-            {explorationMode === 'diagrams' ? (
+            {explorationMode === 'interview' ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#111419] p-8 text-center">
+                <div className="rounded-xl border border-[#232832] bg-[#141820] p-3">
+                  <GraduationCap className="h-6 w-6 text-sky-400" />
+                </div>
+                <h2 className="text-sm font-semibold text-[#F3F4F6]">Interview Mode</h2>
+                <p className="max-w-sm text-xs leading-relaxed text-[#9CA3AF]">
+                  Dedicated technical interview workspace for <span className="font-mono text-[#E6E9EF]">{repository.fullName}</span>. Ready for us to build out next.
+                </p>
+              </div>
+            ) : explorationMode === 'diagrams' ? (
               <DiagramExplorerPanel
                 repositoryId={repository.id}
                 filesMeta={filesMeta}

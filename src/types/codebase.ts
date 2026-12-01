@@ -367,3 +367,59 @@ export interface UserProfile {
   email: string;
   role: string;
 }
+
+export type InterviewFocus = 'architecture' | 'debugging' | 'scaling' | 'walkthrough';
+export type InterviewLevel = 'junior' | 'mid' | 'senior';
+
+export interface InterviewCriterionScore {
+  name: string;
+  score: number;
+  feedback: string;
+}
+
+export interface InterviewScorecard {
+  overallScore: number;
+  summary: string;
+  criteria: InterviewCriterionScore[];
+  strengths: string[];
+  gaps: string[];
+  citations: ChatCitation[];
+}
+
+export interface InterviewSessionRecord {
+  id: string;
+  chatId: string;
+  repositoryId: string;
+  focus: InterviewFocus;
+  level: InterviewLevel;
+  maxQuestions: number;
+  questionsAsked: number;
+  status: 'active' | 'completed';
+  focusFiles: string[];
+  scorecard?: InterviewScorecard;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type WikiChapterKind = 'overview' | 'entrypoints' | 'dataflow' | 'module';
+
+export interface WikiChapterSummary {
+  id: string;
+  title: string;
+  subtitle: string;
+  kind: WikiChapterKind;
+  filePaths: string[];
+  aiCached: boolean;
+}
+
+export interface WikiChapterPage {
+  id: string;
+  title: string;
+  subtitle: string;
+  markdown: string;
+  mermaidCode?: string;
+  citations: ChatCitation[];
+  generatedBy: 'static' | 'gemini';
+  modelUsed?: string;
+  generatedAt: string;
+}

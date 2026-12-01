@@ -126,13 +126,13 @@ export function ThemedSelect({
         aria-controls={open ? listboxId : undefined}
         onClick={handleToggle}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex w-full items-center justify-between gap-2 rounded-md border border-[#c4dce8] bg-gradient-to-br from-[#edf7fb] to-[#dcecf4] text-left text-[#172d3a] shadow-[inset_0_1px_2px_rgba(79,125,146,0.07),0_1px_0_rgba(255,255,255,0.9)] transition-colors hover:border-[#8fc7df] focus:border-[#64acd0] focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${buttonClassName}`}
+        className={`flex w-full items-center justify-between gap-2 rounded-md border border-[#9ec6dc] bg-gradient-to-br from-[#dff1fa]/90 to-[#c3e2f2]/85 backdrop-blur-xl text-left text-[#132834] shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_2px_10px_rgba(42,88,112,0.1)] transition-colors hover:border-[#7fb8d4] focus:border-[#5aa4c8] focus:outline-none dark:border-white/15 dark:from-[#161619]/95 dark:to-[#111114]/95 dark:text-white dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_4px_14px_rgba(0,0,0,0.5)] dark:hover:border-white/30 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${buttonClassName}`}
       >
-        <span className={`truncate ${selectedOption ? 'text-[#172d3a]' : 'text-[#526d7c]'}`}>
+        <span className={`truncate ${selectedOption ? 'text-[#132834] dark:text-white' : 'text-[#4c6978] dark:text-zinc-400'}`}>
           {selectedOption?.label ?? placeholder}
         </span>
         <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-[#28789c] transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`h-3.5 w-3.5 shrink-0 text-[#226e91] dark:text-zinc-300 transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
 
@@ -141,7 +141,7 @@ export function ThemedSelect({
           id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute ${menuAlign === 'right' ? 'right-0' : 'left-0'} top-full z-50 mt-1 min-w-full w-max max-w-[300px] max-h-60 overflow-y-auto rounded-lg border border-[#c4dce8] bg-gradient-to-br from-[#f8fcfe] to-[#e4f1f7] p-1 shadow-[0_12px_28px_rgba(49,91,112,0.16)] space-y-0.5`}
+          className={`absolute ${menuAlign === 'right' ? 'right-0' : 'left-0'} top-full z-50 mt-1 min-w-full w-max max-w-[300px] max-h-60 overflow-y-auto rounded-lg border border-[#9ec6dc] bg-gradient-to-br from-[#eaf6fc]/94 to-[#cce6f4]/92 backdrop-blur-2xl p-1 shadow-[0_14px_34px_rgba(42,88,112,0.2),inset_0_1px_0_rgba(255,255,255,0.9)] dark:border-white/15 dark:from-[#141417]/96 dark:to-[#0c0c0f]/96 dark:shadow-[0_16px_38px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] space-y-0.5`}
         >
           {options.map((option, idx) => {
             const isSelected = option.value === value;
@@ -157,14 +157,14 @@ export function ThemedSelect({
                 onClick={() => handleSelect(option)}
                 className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                   isSelected
-                    ? 'bg-[#cce6f4] font-semibold text-[#172d3a]'
+                    ? 'bg-[#b7dcf0] font-semibold text-[#132834] dark:bg-white dark:text-black'
                     : isHighlighted
-                      ? 'bg-[#dceef7] text-[#172d3a]'
-                      : 'text-[#172d3a] hover:bg-[#dceef7]'
+                      ? 'bg-[#cde7f5] text-[#132834] dark:bg-white/12 dark:text-white'
+                      : 'text-[#132834] hover:bg-[#cde7f5] dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-white'
                 }`}
               >
                 <span className="truncate">{option.label}</span>
-                {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[#28789c]" />}
+                {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[#1d6688] dark:text-black" />}
               </button>
             );
           })}

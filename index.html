@@ -12,7 +12,14 @@
     <link rel="icon" type="image/png" href="/brand/plupus-logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Nerko+One&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Nerko+One&family=Onest:wght@300..600&display=swap" rel="stylesheet" />
+    <script>
+      try {
+        if (localStorage.getItem('plupus_app_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch {}
+    </script>
   </head>
   <body class="bg-[#0B0D10] text-[#E6E9EF] antialiased selection:bg-sky-500/25 selection:text-sky-200">
     <div id="root"></div>
