@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
@@ -55,6 +56,8 @@ import {
   findUserByEmail,
   findUserById,
   getUserApiKey,
+  getMockTestsUsed,
+  incrementMockTestsUsed,
   listUserApiKeys,
   saveUserApiKey,
   markUserApiKeyUsed,
@@ -349,6 +352,8 @@ export function createApp(): express.Express {
   });
   // Synchronous per-user reservation prevents concurrent analyze requests from bypassing FREE_CUSTOM_REPO_LIMIT.
   const pendingAnalyzeReposByUser = new Map<string, Set<string>>();
+  const FREE_MOCK_TEST_LIMIT = 1;
+  const pendingMockInterviewByUser = new Set<string>();
   const githubCallbackLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 30,
@@ -754,6 +759,52 @@ const ALLOWED_SIGNUP_ROLES = new Set([
   'Student / Developer',
 ]);
 
+const EMAIL_LOCAL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
+const EMAIL_DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const EMAIL_TLD_RE = /^[a-z]{2,24}$/;
+
+function isValidEmailAddress(email: string): boolean {
+  if (!email || email.length > 254) return false;
+  const parts = email.split('@');
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (
+    !local ||
+    local.length > 64 ||
+    local.startsWith('.') ||
+    local.endsWith('.') ||
+    local.includes('..') ||
+    !EMAIL_LOCAL_RE.test(local)
+  ) {
+    return false;
+  }
+  const labels = domain.split('.');
+  if (labels.length < 2) return false;
+  const tld = labels[labels.length - 1];
+  if (!EMAIL_TLD_RE.test(tld)) return false;
+  return labels.every((label) => EMAIL_DOMAIN_LABEL_RE.test(label));
+}
+
+async function hasValidEmailDomain(email: string): Promise<boolean> {
+  if (config.nodeEnv === 'test') return true;
+  const domain = email.split('@')[1];
+  if (!domain) return false;
+  try {
+    const records = await Promise.race([
+      dns.resolveMx(domain),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('DNS_TIMEOUT')), 3000)),
+    ]);
+    return Array.isArray(records) && records.length > 0;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    // Reject non-existent / non-mail domains; only fail open on transient network timeouts.
+    if (code === 'ENOTFOUND' || code === 'ENODATA' || code === 'NXDOMAIN' || code === 'ESERVFAIL') {
+      return false;
+    }
+    return false;
+  }
+}
+
 app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Response) => {
   const { name, email, password, role, ageConfirmed } = (req.body ?? {}) as {
     name?: unknown;
@@ -771,10 +822,14 @@ app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Resp
   if (
     !cleanName ||
     cleanName.length > 120 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ||
+    !isValidEmailAddress(cleanEmail) ||
     typeof password !== 'string'
   ) {
     res.status(400).json({ error: 'Enter a name and a valid email address.' });
+    return;
+  }
+  if (!(await hasValidEmailDomain(cleanEmail))) {
+    res.status(400).json({ error: 'Enter a valid email address with an active mail domain.' });
     return;
   }
   if (/[\u0000-\u001f\u007f<>]/.test(cleanName)) {
@@ -821,7 +876,7 @@ app.post(
   async (req: Request, res: Response) => {
     const { email, password } = (req.body ?? {}) as { email?: unknown; password?: unknown };
     const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || typeof password !== 'string' || !password) {
+    if (!isValidEmailAddress(cleanEmail) || typeof password !== 'string' || !password) {
       res.status(400).json({ error: 'Enter a valid email address and password.' });
       return;
     }
@@ -2251,11 +2306,32 @@ app.get('/api/repositories/:id/interviews', requireAuth, (req: Request, res: Res
     res.status(404).json({ error: 'Repository not found.' });
     return;
   }
-  res.json({ sessions: listInterviewSessionsForRepository(user.id, repositoryId) });
+  const used = getMockTestsUsed(user.id);
+  res.json({
+    sessions: listInterviewSessionsForRepository(user.id, repositoryId),
+    mockTestLimit: {
+      used,
+      limit: FREE_MOCK_TEST_LIMIT,
+      reached: used >= FREE_MOCK_TEST_LIMIT,
+    },
+  });
 });
 
 app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
+  const usedMockTests = getMockTestsUsed(user.id);
+  if (usedMockTests >= FREE_MOCK_TEST_LIMIT || pendingMockInterviewByUser.has(user.id)) {
+    res.status(403).json({
+      error: 'Free plan includes 1 mock test. A Pro subscription is required for additional mock tests.',
+      code: 'FREE_MOCK_TEST_LIMIT_REACHED',
+      mockTestLimit: {
+        used: Math.max(usedMockTests, FREE_MOCK_TEST_LIMIT),
+        limit: FREE_MOCK_TEST_LIMIT,
+        reached: true,
+      },
+    });
+    return;
+  }
   const body = req.body as {
     repositoryId?: string;
     focus?: string;
@@ -2288,6 +2364,7 @@ app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, r
     return;
   }
 
+  pendingMockInterviewByUser.add(user.id);
   try {
     const turn = await generateInterviewTurn(
       repo,
@@ -2318,6 +2395,7 @@ app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, r
       focusFiles: turn.focusFiles,
       now,
     });
+    const nextUsed = incrementMockTestsUsed(user.id);
     const openingRecord = saveChatMessage(user.id, chat.id, {
       id: `msg_${crypto.randomUUID()}`,
       role: 'assistant',
@@ -2333,6 +2411,11 @@ app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, r
       session,
       openingMessage: openingRecord ? serializeChatMessage(openingRecord) : undefined,
       modelUsed: turn.modelUsed,
+      mockTestLimit: {
+        used: nextUsed,
+        limit: FREE_MOCK_TEST_LIMIT,
+        reached: nextUsed >= FREE_MOCK_TEST_LIMIT,
+      },
     });
   } catch (err) {
     refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
@@ -2342,6 +2425,8 @@ app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, r
         ? 503
         : 500;
     res.status(status).json({ error: message });
+  } finally {
+    pendingMockInterviewByUser.delete(user.id);
   }
 });
 

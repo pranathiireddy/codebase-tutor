@@ -1674,6 +1674,34 @@ export function refundGeminiDailyQuota(userId: string, utcDate: string): void {
   );
 }
 
+// Reuses gemini_daily_usage with a lifetime sentinel key so mock-test counts survive test deletion and sync to Supabase without a new table migration.
+const MOCK_TESTS_LIFETIME_KEY = 'mock_tests_total';
+
+export function getMockTestsUsed(userId: string): number {
+  const persisted = getGeminiDailyUsage(userId, MOCK_TESTS_LIFETIME_KEY);
+  const row = getDatabase()
+    .prepare('SELECT COUNT(*) AS count FROM interview_sessions WHERE user_id = ?')
+    .get(userId) as { count?: number } | undefined;
+  return Math.max(persisted, Number(row?.count ?? 0));
+}
+
+export function incrementMockTestsUsed(userId: string): number {
+  const nextCount = getMockTestsUsed(userId) + 1;
+  getDatabase()
+    .prepare(`
+      INSERT INTO gemini_daily_usage (user_id, utc_date, request_count)
+      VALUES (?, ?, ?)
+      ON CONFLICT(user_id, utc_date) DO UPDATE SET request_count = excluded.request_count
+    `)
+    .run(userId, MOCK_TESTS_LIFETIME_KEY, nextCount);
+  syncUpsert(
+    'gemini_daily_usage',
+    { user_id: userId, utc_date: MOCK_TESTS_LIFETIME_KEY, request_count: nextCount },
+    'user_id,utc_date'
+  );
+  return nextCount;
+}
+
 function toInterviewSessionRecord(row: Record<string, unknown> | undefined): InterviewSessionRecord | undefined {
   if (!row) return undefined;
   let focusFiles: string[] = [];

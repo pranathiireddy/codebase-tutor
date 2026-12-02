@@ -291,6 +291,7 @@ export function InterviewPanel({
   const [mockLevel, setMockLevel] = useState<InterviewLevel>('mid');
   const [mockMaxQuestions, setMockMaxQuestions] = useState<number>(5);
   const [mockSessions, setMockSessions] = useState<InterviewSessionRecord[]>([]);
+  const [mockTestLimit, setMockTestLimit] = useState<{ used: number; limit: number; reached: boolean } | null>(null);
   const [loadingMockHistory, setLoadingMockHistory] = useState(false);
   const [activeMockSession, setActiveMockSession] = useState<InterviewSessionRecord | null>(null);
   const [pendingRestoreChatId, setPendingRestoreChatId] = useState<string | null>(
@@ -313,9 +314,13 @@ export function InterviewPanel({
         `/api/repositories/${encodeURIComponent(repositoryId)}/interviews`
       );
       if (res.ok) {
-        const json = await safeJson<{ sessions?: InterviewSessionRecord[] }>(res);
+        const json = await safeJson<{
+          sessions?: InterviewSessionRecord[];
+          mockTestLimit?: { used: number; limit: number; reached: boolean };
+        }>(res);
         const list = json.sessions ?? [];
         setMockSessions(list);
+        if (json.mockTestLimit) setMockTestLimit(json.mockTestLimit);
         return list;
       }
     } catch {
@@ -639,7 +644,7 @@ export function InterviewPanel({
   };
 
   const handleStartMockTest = async () => {
-    if (!hasCustomGeminiKey || mockBusy) return;
+    if (!hasCustomGeminiKey || mockBusy || mockTestLimit?.reached) return;
     setMockBusy(true);
     setMockError(null);
     try {
@@ -656,8 +661,10 @@ export function InterviewPanel({
       const json = await safeJson<{
         session?: InterviewSessionRecord;
         openingMessage?: ChatMessage;
+        mockTestLimit?: { used: number; limit: number; reached: boolean };
         error?: string;
       }>(res);
+      if (json.mockTestLimit) setMockTestLimit(json.mockTestLimit);
       if (!res.ok || !json.session) {
         throw new Error(json.error || 'Unable to start mock test.');
       }
@@ -1236,10 +1243,23 @@ export function InterviewPanel({
           /* Mock Interview Launcher + Stored Mock Test History */
           <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
             <div className="rounded-lg border border-[#232832] bg-[#141820] p-3.5 space-y-3">
-              <h3 className="text-xs font-semibold text-[#F3F4F6]">Start Mock Interview</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#F3F4F6]">Start Mock Interview</h3>
+                <span className="shrink-0 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-400">
+                  {mockTestLimit ? `${Math.min(mockTestLimit.used, mockTestLimit.limit)}/${mockTestLimit.limit}` : '0/1'} free test
+                </span>
+              </div>
               <p className="text-[11px] leading-relaxed text-[#9CA3AF]">
                 Take a codebase mock interview right here. Your session is saved below so you can revisit any question and generate ideal answers later with your Gemini key.
               </p>
+              {mockTestLimit?.reached && (
+                <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-[#E6E9EF]">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-400" />
+                  <span>
+                    Free plan includes 1 mock test ({mockTestLimit.limit}/{mockTestLimit.limit} used). Pro subscription is required for additional mock tests — coming soon.
+                  </span>
+                </div>
+              )}
               <div className="space-y-2">
                 <div className="space-y-1">
                   <span className="block text-[10px] text-[#9CA3AF]">Focus</span>
@@ -1293,15 +1313,17 @@ export function InterviewPanel({
               )}
               <button
                 type="button"
-                disabled={!hasCustomGeminiKey || mockBusy}
+                disabled={!hasCustomGeminiKey || mockBusy || Boolean(mockTestLimit?.reached)}
                 onClick={() => void handleStartMockTest()}
-                className="flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-500 px-3 py-2 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
+                className="flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-500 px-3 py-2 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 {mockBusy ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     <span>Preparing Question 1...</span>
                   </>
+                ) : mockTestLimit?.reached ? (
+                  <span>Free Limit Reached (1/1) · Pro Required</span>
                 ) : (
                   <>
                     <Sparkles className="h-3.5 w-3.5" />

@@ -1710,6 +1710,35 @@ describe('reliability and parser safety fixes', () => {
       const tutorChats = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/chats`);
       expect(tutorChats.status).toBe(200);
       expect(tutorChats.body.chats).toHaveLength(0);
+
+      // Starting a 2nd mock interview is blocked by the 1-free-mock-test cap, even after deleting the 1st test
+      const secondMock = await postWithCsrf(agent, '/api/interviews', {
+        repositoryId: repoId,
+        focus: 'mixed',
+        level: 'mid',
+        maxQuestions: 3,
+      });
+      expect(secondMock.status).toBe(403);
+      expect(secondMock.body.code).toBe('FREE_MOCK_TEST_LIMIT_REACHED');
+
+      const delChatCsrf = await csrfToken(agent);
+      expect(
+        (
+          await agent
+            .delete(`/api/chats/${encodeURIComponent(mockStart.body.session.chatId)}`)
+            .set('Origin', origin)
+            .set('X-CSRF-Token', delChatCsrf)
+        ).status
+      ).toBe(200);
+
+      const afterDeleteMock = await postWithCsrf(agent, '/api/interviews', {
+        repositoryId: repoId,
+        focus: 'mixed',
+        level: 'mid',
+        maxQuestions: 3,
+      });
+      expect(afterDeleteMock.status).toBe(403);
+      expect(afterDeleteMock.body.code).toBe('FREE_MOCK_TEST_LIMIT_REACHED');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1761,6 +1790,23 @@ describe('reliability and parser safety fixes', () => {
       ageConfirmed: true,
     });
     expect(adminSignup.status).toBe(400);
+
+    const badSignup = await postWithCsrf(agent, '/api/auth/signup', {
+      name: 'Bad Email',
+      email: 'a@b.c',
+      password: 'Valid-Password-1234!',
+      role: 'Student',
+      ageConfirmed: true,
+    });
+    expect(badSignup.status).toBe(400);
+
+    for (const badEmail of ['a@b.c', 'bad..dot@example.com', 'user@-bad.com', 'user@123.456']) {
+      const badLogin = await postWithCsrf(agent, '/api/auth/login', {
+        email: badEmail,
+        password: 'Valid-Password-1234!',
+      });
+      expect(badLogin.status).toBe(400);
+    }
   });
 
   it('hydrates users, preferences, and chats from Supabase PostgREST on cold start', async () => {

@@ -23,113 +23,117 @@ export function TopNav() {
           <span className="brand-wordmark text-xl leading-none">PLUPUS</span>
         </Link>
 
-        <nav
-          aria-label="Primary navigation"
-          className={`${user ? 'hidden md:flex' : 'flex'} items-center gap-4 text-xs font-medium md:gap-6 md:text-sm`}
-        >
-          {user ? (
-            <>
-              <Link
-                to="/"
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  isActive('/') ? 'text-[#F3F4F6] font-semibold' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                Explore
-              </Link>
-              <Link
-                to="/workspace/dietrichgebert__ponytail"
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  location.pathname.startsWith('/workspace') ? 'text-[#F3F4F6] font-semibold' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                Ponytail Demo
-              </Link>
-              <Link
-                to="/docs"
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  isActive('/docs') && location.hash !== '#guide'
-                    ? 'text-[#F3F4F6] font-semibold'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                Documentation
-              </Link>
-              <Link
-                to="/docs#guide"
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  location.pathname === '/docs' && location.hash === '#guide'
-                    ? 'text-[#F3F4F6] font-semibold'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                Guide
-              </Link>
-              <Link
-                to="/settings"
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  isActive('/settings') ? 'text-[#F3F4F6] font-semibold' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                Settings
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link
-                to="/docs"
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  isActive('/docs') && location.hash !== '#guide'
-                    ? 'text-[#F3F4F6] font-semibold'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                Documentation
-              </Link>
-              <Link
-                to="/docs#guide"
-                className={`whitespace-nowrap shrink-0 transition-colors ${
-                  location.pathname === '/docs' && location.hash === '#guide'
-                    ? 'text-[#F3F4F6] font-semibold'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                Guide
-              </Link>
-            </>
-          )}
-        </nav>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setAppTheme(appTheme === 'dark' ? 'light' : 'dark')}
-            title={appTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            aria-label={appTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#232832] bg-[#141820] text-[#D1D5DB] transition-colors hover:border-sky-500/50 hover:text-sky-400 cursor-pointer shrink-0"
+        {user && (
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-4 text-xs font-medium md:gap-6 md:text-sm"
           >
-            {appTheme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
-          {user && (
-            <>
+            <Link
+              to="/"
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                isActive('/') ? 'text-[#F3F4F6] font-semibold' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+              }`}
+            >
+              Explore
+            </Link>
+            <Link
+              to="/workspace/dietrichgebert__ponytail"
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                location.pathname.startsWith('/workspace') ? 'text-[#F3F4F6] font-semibold' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+              }`}
+            >
+              Ponytail Demo
+            </Link>
+            <Link
+              to="/docs"
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                isActive('/docs') && location.hash !== '#guide'
+                  ? 'text-[#F3F4F6] font-semibold'
+                  : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+              }`}
+            >
+              Documentation
+            </Link>
+            <Link
+              to="/docs#guide"
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                location.pathname === '/docs' && location.hash === '#guide'
+                  ? 'text-[#F3F4F6] font-semibold'
+                  : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+              }`}
+            >
+              Guide
+            </Link>
+            <Link
+              to="/settings"
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                isActive('/settings') ? 'text-[#F3F4F6] font-semibold' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+              }`}
+            >
+              Settings
+            </Link>
+          </nav>
+        )}
+
+        <div className="flex shrink-0 items-center gap-4 md:gap-5">
+          {!user && (
+            <nav
+              aria-label="Primary navigation"
+              className="flex items-center gap-4 text-xs font-medium md:gap-5 md:text-sm"
+            >
               <Link
-                to="/workspace/dietrichgebert__ponytail"
-                onClick={() => setMobileMenuOpen(false)}
-                className="shrink-0 whitespace-nowrap rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-[#0B0D10] transition-colors hover:bg-sky-400"
+                to="/docs"
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  isActive('/docs') && location.hash !== '#guide'
+                    ? 'text-[#F3F4F6] font-semibold'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
               >
-                Open Workspace
+                Documentation
               </Link>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen((open) => !open)}
-                aria-expanded={mobileMenuOpen}
-                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-                className="rounded-lg p-1.5 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#F3F4F6] md:hidden cursor-pointer"
+              <Link
+                to="/docs#guide"
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  location.pathname === '/docs' && location.hash === '#guide'
+                    ? 'text-[#F3F4F6] font-semibold'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
               >
-                {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-              </button>
-            </>
+                Guide
+              </Link>
+            </nav>
           )}
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAppTheme(appTheme === 'dark' ? 'light' : 'dark')}
+              title={appTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              aria-label={appTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="inline-flex items-center justify-center p-1.5 text-[#9CA3AF] transition-colors hover:text-[#F3F4F6] cursor-pointer shrink-0"
+            >
+              {appTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            {user && (
+              <>
+                <Link
+                  to="/workspace/dietrichgebert__ponytail"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="shrink-0 whitespace-nowrap rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-[#0B0D10] transition-colors hover:bg-sky-400"
+                >
+                  Open Workspace
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen((open) => !open)}
+                  aria-expanded={mobileMenuOpen}
+                  aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                  className="rounded-lg p-1.5 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#F3F4F6] md:hidden cursor-pointer"
+                >
+                  {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
