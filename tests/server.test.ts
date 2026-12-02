@@ -1762,4 +1762,73 @@ describe('reliability and parser safety fixes', () => {
     });
     expect(adminSignup.status).toBe(400);
   });
+
+  it('hydrates users, preferences, and chats from Supabase PostgREST on cold start', async () => {
+    const now = Date.now();
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.startsWith('https://mock-supabase.invalid/rest/v1/')) {
+          const table = url.split('/rest/v1/')[1].split('?')[0];
+          const mockRows: Record<string, unknown[]> = {
+            users: [
+              {
+                id: 'supa-user-1',
+                email: 'hydrated@example.com',
+                name: 'Hydrated User',
+                role: 'Student',
+                email_verified_at: null,
+                password_hash: 'hash',
+                created_at: now,
+                updated_at: now,
+                failed_logins: 0,
+                locked_until: null,
+                deleted_at: null,
+              },
+            ],
+            user_preferences: [
+              {
+                user_id: 'supa-user-1',
+                editor_font_size: 15,
+                default_diagram_type: 'data_flow',
+                show_minimap: 0,
+                chat_retention_days: 30,
+                updated_at: now,
+              },
+            ],
+            chats: [
+              {
+                id: 'supa-chat-1',
+                user_id: 'supa-user-1',
+                repository_id: 'dietrichgebert__ponytail',
+                title: 'Restored Chat',
+                created_at: now,
+                updated_at: now,
+              },
+            ],
+          };
+          return new Response(JSON.stringify(mockRows[table] ?? []), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return originalFetch(input, init);
+      })
+    );
+
+    try {
+      await database.hydrateDatabaseFromSupabase({
+        supabaseUrl: 'https://mock-supabase.invalid',
+        serviceRoleKey: 'mock-service-role-key',
+      });
+      const restoredUser = database.findUserByEmail('hydrated@example.com');
+      expect(restoredUser?.id).toBe('supa-user-1');
+      expect(database.getUserPreferences('supa-user-1').editorFontSize).toBe(15);
+      expect(database.getChat('supa-user-1', 'supa-chat-1')?.title).toBe('Restored Chat');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -179,3 +179,6 @@ CREATE TABLE IF NOT EXISTS interview_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_interview_sessions_user_repo
   ON interview_sessions (user_id, repository_id, updated_at DESC);
+
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;

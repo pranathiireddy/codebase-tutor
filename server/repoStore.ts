@@ -148,6 +148,17 @@ function loadFromDiskCache(repoId: string, commitSha: string): AnalyzedRepoData 
   }
 }
 
+function supabaseStorageAuthHeaders(): Record<string, string> {
+  const key = config.supabaseServiceRoleKey!;
+  if (key.startsWith('sb_secret_')) {
+    return { apikey: key };
+  }
+  return {
+    Authorization: `Bearer ${key}`,
+    apikey: key,
+  };
+}
+
 async function uploadSnapshotToSupabase(objectKey: string, gzBuffer: Buffer): Promise<void> {
   if (!config.supabaseStorageConfigured || !config.supabaseUrl || !config.supabaseServiceRoleKey) return;
   try {
@@ -155,8 +166,7 @@ async function uploadSnapshotToSupabase(objectKey: string, gzBuffer: Buffer): Pr
     await fetch(url, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${config.supabaseServiceRoleKey}`,
-        apikey: config.supabaseServiceRoleKey,
+        ...supabaseStorageAuthHeaders(),
         'Content-Type': 'application/gzip',
         'x-upsert': 'true',
       },
@@ -173,10 +183,7 @@ async function downloadSnapshotFromSupabase(repoId: string, commitSha: string): 
     const objectKey = getCacheObjectKey(repoId, commitSha);
     const url = `${config.supabaseUrl}/storage/v1/object/${encodeURIComponent(config.supabaseStorageBucket)}/${encodeURIComponent(objectKey)}`;
     const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${config.supabaseServiceRoleKey}`,
-        apikey: config.supabaseServiceRoleKey,
-      },
+      headers: supabaseStorageAuthHeaders(),
     });
     if (!res.ok) return null;
     const gzBuffer = Buffer.from(await res.arrayBuffer());
@@ -191,6 +198,71 @@ async function downloadSnapshotFromSupabase(repoId: string, commitSha: string): 
   } catch {
     return null;
   }
+}
+
+async function listSupabaseSnapshotObjects(prefix = ''): Promise<string[]> {
+  if (
+    config.nodeEnv === 'test' ||
+    !config.supabaseStorageConfigured ||
+    !config.supabaseUrl ||
+    !config.supabaseServiceRoleKey
+  ) {
+    return [];
+  }
+  try {
+    const url = `${config.supabaseUrl}/storage/v1/object/list/${encodeURIComponent(config.supabaseStorageBucket)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        ...supabaseStorageAuthHeaders(),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prefix, limit: 200, offset: 0 }),
+    });
+    if (!res.ok) return [];
+    const items = (await res.json()) as Array<{ name?: unknown }>;
+    return items
+      .map((item) => (typeof item.name === 'string' ? item.name : ''))
+      .filter((name) => name.endsWith('.json.gz') && !name.includes('/') && !name.includes('\\'));
+  } catch {
+    return [];
+  }
+}
+
+async function deleteUserSnapshotsFromSupabase(userId: string): Promise<void> {
+  const safePrefix = `${userId.replace(/[^a-z0-9_.-]/gi, '_')}__`;
+  const names = await listSupabaseSnapshotObjects(safePrefix);
+  if (names.length === 0 || !config.supabaseUrl || !config.supabaseServiceRoleKey) return;
+  await Promise.allSettled(
+    names.map((name) =>
+      fetch(
+        `${config.supabaseUrl}/storage/v1/object/${encodeURIComponent(config.supabaseStorageBucket)}/${encodeURIComponent(name)}`,
+        {
+          method: 'DELETE',
+          headers: supabaseStorageAuthHeaders(),
+        }
+      )
+    )
+  );
+}
+
+export async function restoreSnapshotsFromSupabase(): Promise<void> {
+  const names = await listSupabaseSnapshotObjects('');
+  if (names.length === 0 || !config.supabaseUrl || !config.supabaseServiceRoleKey) return;
+  ensureCacheDir();
+  await Promise.allSettled(
+    names.map(async (name) => {
+      const targetPath = path.resolve(CACHE_DIR, name);
+      if (!targetPath.startsWith(CACHE_DIR + path.sep) || fs.existsSync(targetPath)) return;
+      const url = `${config.supabaseUrl}/storage/v1/object/${encodeURIComponent(config.supabaseStorageBucket)}/${encodeURIComponent(name)}`;
+      const res = await fetch(url, {
+        headers: supabaseStorageAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(targetPath, buf);
+    })
+  );
 }
 
 function saveToDiskCache(data: AnalyzedRepoData): void {
@@ -462,6 +534,7 @@ export function clearRepositoryCache(userId: string): number {
     }
     cleared = Math.max(cleared, diskCleared);
   }
+  void deleteUserSnapshotsFromSupabase(userId);
   return cleared;
 }
 
