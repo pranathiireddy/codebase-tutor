@@ -589,8 +589,10 @@ export function initializeFeaturedDemo(): void {
       stageMessage: 'Ready to analyze via Plupus pipeline...',
     });
   }
-  // Pre-warm Ponytail through the exact same generic pipeline
-  void startRepositoryAnalysis(PONYTAIL_REPO_URL);
+  // Only run live GitHub analysis if no cached snapshot was restored from disk/Supabase Storage.
+  if (recordStore.get(PONYTAIL_REPO_ID)?.stage !== 'ready') {
+    void startRepositoryAnalysis(PONYTAIL_REPO_URL);
+  }
 }
 
 function evictIdlePrivateAnalyses(now = Date.now()): void {
