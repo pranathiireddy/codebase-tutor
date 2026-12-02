@@ -673,6 +673,26 @@ html.dark .guest-demo-card {
   box-shadow: none;
 }
 
+html.dark [class~="text-[#172D3A]"] {
+  color: #fafafa !important;
+}
+
+html.dark [class~="text-[#263F4D]"] {
+  color: #e4e4e7 !important;
+}
+
+html.dark [class~="text-[#526D7C]"] {
+  color: #a1a1aa !important;
+}
+
+html.dark input:-webkit-autofill,
+html.dark input:-webkit-autofill:hover,
+html.dark input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #121215 inset !important;
+  -webkit-text-fill-color: #fafafa !important;
+  caret-color: #fafafa;
+}
+
 html.dark .guest-sign-in,
 html.dark .guest-explore-button {
   background: #f4f4f5;

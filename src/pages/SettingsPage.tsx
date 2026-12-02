@@ -686,7 +686,7 @@ export function SettingsPage() {
           )}
 
           {githubSettings?.googleAccount ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232832] bg-[#0B0D10] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex items-center gap-3">
                 {githubSettings.googleAccount.avatarUrl && (
                   <img
@@ -723,7 +723,7 @@ export function SettingsPage() {
           ) : null}
 
           {githubSettings?.githubAccount ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232832] bg-[#0B0D10] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#232832] pt-4">
               <div className="flex items-center gap-3">
                 {githubSettings.githubAccount.avatarUrl && (
                   <img
@@ -760,7 +760,7 @@ export function SettingsPage() {
           ) : null}
 
           {githubSettings && (
-            <form onSubmit={handleSavePassword} className="space-y-3 rounded-lg border border-[#232832] bg-[#0B0D10] p-3">
+            <form onSubmit={handleSavePassword} className="space-y-3 border-t border-[#232832] pt-4">
               <div className="text-xs font-medium text-[#E6E9EF]">
                 {githubSettings.passwordSet ? 'Change password' : 'Set a password'}
               </div>
@@ -798,7 +798,7 @@ export function SettingsPage() {
           )}
 
           {githubSettings?.githubAppConfigured && (
-            <div className="space-y-3 rounded-lg border border-[#232832] bg-[#0B0D10] p-3">
+            <div className="space-y-3 border-t border-[#232832] pt-4">
               <div>
                 <div className="text-xs font-medium text-[#E6E9EF]">Optional private repository access</div>
                 <p className="mt-1 text-[11px] leading-relaxed text-[#9CA3AF]">
@@ -1063,7 +1063,7 @@ export function SettingsPage() {
             </div>
           </form>
 
-          <div className="flex items-start gap-2.5 rounded-lg border border-[#232832] bg-[#0B0D10] px-3.5 py-2.5 text-[11px] text-[#9CA3AF]">
+          <div className="flex items-start gap-2.5 border-t border-[#232832] pt-4 text-[11px] text-[#9CA3AF]">
             <ShieldCheck className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
             <div>
               Saved credentials are encrypted and used only by the server for requests on your behalf.
@@ -1075,7 +1075,7 @@ export function SettingsPage() {
                       className={
                         serverStatus.hasServerGeminiKey
                           ? 'text-emerald-400'
-                          : 'text-amber-400'
+                          : 'text-[#9CA3AF]'
                       }
                     >
                       {serverStatus.serverGeminiRejected
@@ -1102,7 +1102,7 @@ export function SettingsPage() {
           </div>
 
           {serverStatus?.geminiQuota && (
-            <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3.5 space-y-2.5 text-xs">
+            <div className="border-t border-[#232832] pt-4 space-y-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-[#F3F4F6]">Gemini Credits &amp; Quota Status</span>
@@ -1179,7 +1179,7 @@ export function SettingsPage() {
             </div>
           )}
 
-          <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3 text-[11px] text-[#9CA3AF]">
+          <div className="border-t border-[#232832] pt-4 text-[11px] text-[#9CA3AF]">
             <div className="mb-2 font-medium text-[#D1D5DB]">
               {keysLoading ? 'Loading saved credentials...' : 'Saved credentials'}
             </div>
@@ -1393,7 +1393,7 @@ export function SettingsPage() {
           ) : sessions.length === 0 ? (
             <div className="text-xs text-[#9CA3AF]">No active sessions found.</div>
           ) : (
-            <div className="divide-y divide-[#232832] rounded-lg border border-[#232832] bg-[#0B0D10]">
+            <div className="divide-y divide-[#232832]">
               {sessions.map((session) => (
                 <div key={session.idHash} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
                   <div className="min-w-0 flex-1 space-y-0.5">

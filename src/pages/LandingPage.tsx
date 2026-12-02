@@ -183,10 +183,10 @@ export function LandingPage() {
     setSetupError(null);
     setSetupSuccess(null);
     try {
-      const verifyRes = await apiFetch('/api/settings/verify-key', {
+      const verifyRes = await apiFetch('/api/settings/keys/gemini/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: 'gemini', value: trimmed }),
+        body: JSON.stringify({ value: trimmed }),
       });
       const verifyJson = await safeJson<{ valid?: boolean; model?: string; error?: string }>(verifyRes);
       if (!verifyRes.ok || !verifyJson.valid) {
@@ -220,10 +220,10 @@ export function LandingPage() {
     setSetupError(null);
     setSetupSuccess(null);
     try {
-      const verifyRes = await apiFetch('/api/settings/verify-key', {
+      const verifyRes = await apiFetch('/api/settings/keys/github/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: 'github', value: trimmed }),
+        body: JSON.stringify({ value: trimmed }),
       });
       const verifyJson = await safeJson<{ valid?: boolean; username?: string; error?: string }>(verifyRes);
       if (!verifyRes.ok || !verifyJson.valid) {

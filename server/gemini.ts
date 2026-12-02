@@ -23,16 +23,18 @@ const CLIENT_CACHE_LIMIT = 16;
 const CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
 const REJECTION_TTL_MS = 30 * 60 * 1000;
 const GEMINI_VERIFICATION_TIMEOUT_MS = 15000;
-const MAX_GEMINI_VERIFICATION_MODELS = 3;
+const MAX_GEMINI_VERIFICATION_MODELS = 5;
 const clientCache = new Map<string, GeminiClientEntry>();
 const rejectedKeyFingerprints = new Map<string, number>();
 
 const ALLOWED_MODEL_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
 const DEFAULT_MODEL = 'gemini-4-hydrogen';
-const DEFAULT_VERIFICATION_MODEL = 'gemini-2.5-flash-lite';
+const DEFAULT_VERIFICATION_MODEL = 'gemini-2.5-flash';
 const PUBLIC_FALLBACK_MODELS = [
   'gemini-2.5-flash',
+  'gemini-2.0-flash',
   'gemini-2.5-flash-lite',
+  'gemini-2.0-flash-lite',
   'gemini-3-flash-preview',
   'gemini-2.5-pro',
   'gemini-3.1-flash-lite',
@@ -41,14 +43,17 @@ const PREFERRED_TEXT_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.0-flash',
   'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
 ];
 const PREFERRED_VERIFICATION_MODELS = [
-  'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3-flash-preview',
   'gemini-2.5-pro',
 ];
@@ -372,66 +377,26 @@ export async function verifyGeminiApiKey(
     },
   });
 
-  let availableModels: string[];
+  let availableModels: string[] = [];
+  let listedModelsOk = false;
   try {
     availableModels = await listAvailableVerificationModels(ai);
+    listedModelsOk = true;
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     if (raw.includes('API_KEY_INVALID') || raw.includes('API key not valid') || raw.includes('leaked')) {
+      markKeyRejected(keyFingerprint(clean));
       return {
         valid: false,
         model: initialModel,
         error: `Gemini API key was rejected: ${sanitizeErrorMessage(raw, clean)}`,
       };
     }
-
-    try {
-      await ai.models.generateContent({
-        model: initialModel,
-        contents: 'Reply with OK.',
-      });
-      return { valid: true, model: initialModel };
-    } catch (generationError) {
-      const generationRaw =
-        generationError instanceof Error ? generationError.message : String(generationError);
-      if (
-        generationRaw.includes('API_KEY_INVALID') ||
-        generationRaw.includes('API key not valid') ||
-        generationRaw.includes('leaked')
-      ) {
-        return {
-          valid: false,
-          model: initialModel,
-          error: `Gemini API key was rejected: ${sanitizeErrorMessage(generationRaw, clean)}`,
-        };
-      }
-      if (generationRaw.includes('RESOURCE_EXHAUSTED') || generationRaw.includes('429')) {
-        markQuotaExhausted(
-          keyFingerprint(clean),
-          'Gemini API credits or quota exhausted (429). Check billing/usage in Google AI Studio.'
-        );
-        return {
-          valid: false,
-          model: initialModel,
-          error: 'Gemini API key rate limit or quota exceeded (429). Please check billing/quota.',
-        };
-      }
-      if (isModelNotFoundError(generationRaw)) {
-        return {
-          valid: false,
-          model: initialModel,
-          error: `The key could not use model ${initialModel}. Select a model supported by your API key and try again.`,
-        };
-      }
-      return {
-        valid: false,
-        model: initialModel,
-        error: `Verification failed: ${sanitizeErrorMessage(generationRaw, clean)}`,
-      };
-    }
+    // If models.list is restricted or unavailable, fall back to probing standard public models below.
+    availableModels = [];
   }
 
-  if (availableModels.length === 0) {
+  if (listedModelsOk && availableModels.length === 0) {
     return {
       valid: false,
       model: initialModel,
@@ -439,10 +404,13 @@ export async function verifyGeminiApiKey(
     };
   }
 
-  const candidateModels = [
-    ...(availableModels.includes(initialModel) ? [initialModel] : []),
-    ...availableModels.filter((model) => model !== initialModel),
-  ].slice(0, MAX_GEMINI_VERIFICATION_MODELS);
+  const candidatePool = listedModelsOk
+    ? [
+        ...(availableModels.includes(initialModel) ? [initialModel] : []),
+        ...availableModels.filter((model) => model !== initialModel),
+      ]
+    : Array.from(new Set([initialModel, ...PUBLIC_FALLBACK_MODELS]));
+  const candidateModels = candidatePool.slice(0, MAX_GEMINI_VERIFICATION_MODELS);
   let lastUnsupportedModel: string | undefined;
   for (const model of candidateModels) {
     try {

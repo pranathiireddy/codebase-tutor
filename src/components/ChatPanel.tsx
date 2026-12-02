@@ -682,7 +682,7 @@ export function ChatPanel({
               {hasCustomGeminiKey ? ' · Custom Gemini key' : ''}
             </p>
             {keyStatusError && (
-              <p className="text-[10px] text-amber-400">{keyStatusError}</p>
+              <p className="text-[10px] text-sky-400">{keyStatusError}</p>
             )}
           </div>
         </div>
@@ -939,7 +939,7 @@ export function ChatPanel({
                           msg.confidenceSummary === 'verified'
                             ? 'text-emerald-400'
                             : msg.confidenceSummary === 'partial'
-                              ? 'text-amber-400'
+                              ? 'text-sky-400'
                               : 'text-[#9CA3AF]'
                         }`}
                       >
@@ -1125,9 +1125,9 @@ export function ChatPanel({
           )}
         {/* Require user's own Gemini API key to use chat (diagrams/code stay free without a key) */}
         {hasCustomGeminiKey === false && (
-          <div className="mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-2">
-            <div className="flex items-start gap-2 text-[11px] text-amber-300">
-              <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+          <div className="mb-2 rounded-md border border-sky-500/30 bg-sky-500/10 p-2.5 space-y-2">
+            <div className="flex items-start gap-2 text-[11px] text-[#E6E9EF]">
+              <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-400" />
               <span>Add your Google Gemini API key to use chat.</span>
             </div>
             {onQuickApplyGeminiKey ? (
