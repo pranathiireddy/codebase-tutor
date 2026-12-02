@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Code2,
@@ -10,17 +10,23 @@ import {
   Loader2,
   AlertCircle,
   ExternalLink,
-  Files,
+  FolderTree,
+  GraduationCap,
   MessageSquare,
+  Moon,
   Settings,
+  Sun,
 } from 'lucide-react';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileExplorerPanel } from '../components/FileExplorerPanel';
-import { SourceCodePanel } from '../components/SourceCodePanel';
-import { DiagramExplorerPanel } from '../components/DiagramExplorerPanel';
-import { OverviewWalkthroughPanel } from '../components/OverviewWalkthroughPanel';
+import { ThemedSelect } from '../components/ThemedSelect';
+
+const SourceCodePanel = lazy(() => import('../components/SourceCodePanel').then((m) => ({ default: m.SourceCodePanel })));
+const DiagramExplorerPanel = lazy(() => import('../components/DiagramExplorerPanel').then((m) => ({ default: m.DiagramExplorerPanel })));
+const OverviewWalkthroughPanel = lazy(() => import('../components/OverviewWalkthroughPanel').then((m) => ({ default: m.OverviewWalkthroughPanel })));
+const InterviewPanel = lazy(() => import('../components/InterviewPanel').then((m) => ({ default: m.InterviewPanel })));
 import { useApp } from '../context/AppContext';
-import { apiFetch, safeJson } from '../utils/api';
+import { apiFetch, safeJson, validateGitHubImportInput } from '../utils/api';
 import type {
   AnalyzedFileMeta,
   ChatCitation,
@@ -54,7 +60,7 @@ function formatRepoIdLabel(repoId: string): string {
 export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const { repositoryId } = useParams<{ repositoryId?: string }>();
   const navigate = useNavigate();
-  const { preferences, user, setCredentialStatus } = useApp();
+  const { preferences, user, setCredentialStatus, appTheme, setAppTheme } = useApp();
 
   const targetRepoId = repositoryId || 'dietrichgebert__ponytail';
   const [hasCustomGeminiKey, setHasCustomGeminiKey] = useState(false);
@@ -141,16 +147,68 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const [importUrl, setImportUrl] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!showImportModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowImportModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showImportModal]);
+
   // Resizable panel widths (percentages)
   const [leftWidth, setLeftWidth] = useState(26);
   const [midWidth, setMidWidth] = useState(20);
   const [chatCollapsed, setChatCollapsed] = useState(false);
+  const [leftPanelMode, setLeftPanelMode] = useState<'chat' | 'interview'>(() => {
+    try {
+      const saved = window.sessionStorage.getItem(
+        `plupus_left_panel:${repositoryId || 'dietrichgebert__ponytail'}`
+      );
+      return saved === 'interview' ? 'interview' : 'chat';
+    } catch {
+      return 'chat';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const saved = window.sessionStorage.getItem(`plupus_left_panel:${targetRepoId}`);
+      setLeftPanelMode(saved === 'interview' ? 'interview' : 'chat');
+    } catch {
+      setLeftPanelMode('chat');
+    }
+  }, [targetRepoId]);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(`plupus_left_panel:${targetRepoId}`, leftPanelMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [leftPanelMode, targetRepoId]);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingDivider = useRef<'left' | 'mid' | null>(null);
 
+  const startDraggingDivider = (divider: 'left' | 'mid', e: React.MouseEvent) => {
+    e.preventDefault();
+    draggingDivider.current = divider;
+    document.body.classList.add('ct-dragging-panels');
+  };
+
   useEffect(() => {
     let rafId = 0;
+    const clearDragState = () => {
+      draggingDivider.current = null;
+      document.body.classList.remove('ct-dragging-panels');
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
     const onMouseMove = (e: MouseEvent) => {
       if (!draggingDivider.current || !containerRef.current) return;
       const clientX = e.clientX;
@@ -170,19 +228,14 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
         }
       });
     };
-    const onMouseUp = () => {
-      draggingDivider.current = null;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
     window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('mouseup', clearDragState);
+    window.addEventListener('blur', clearDragState);
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      clearDragState();
       window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mouseup', clearDragState);
+      window.removeEventListener('blur', clearDragState);
     };
   }, [chatCollapsed, leftWidth]);
 
@@ -226,6 +279,43 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
     setProgressError(null);
     setWorkspaceHistoryLoaded(false);
 
+    let eventSource: EventSource | null = null;
+
+    async function loadReadyAssets(repoRecord: RepositoryRecord) {
+      const [filesRes, graphRes] = await Promise.all([
+        apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/files`),
+        apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/graph`),
+      ]);
+      if (filesRes.ok && !cancelled) {
+        const filesJson = await safeJson<{
+          tree: FileTreeNode[];
+          files: AnalyzedFileMeta[];
+        }>(filesRes);
+        setTree(filesJson.tree);
+        setFilesMeta(filesJson.files);
+
+        // Auto-select primary entry point or README
+        const defaultFile =
+          repoRecord.overview?.entryPoints[0]?.file_path ||
+          filesJson.files.find((f) => f.path.toLowerCase() === 'readme.md')?.path ||
+          filesJson.files[0]?.path;
+        if (defaultFile) {
+          setSelectedFilePath(defaultFile);
+        }
+      }
+      if (graphRes.ok && !cancelled) {
+        try {
+          const gJson = await safeJson<{ graph?: KnowledgeGraph }>(graphRes);
+          if (gJson.graph?.nodes) {
+            setGraphNodes(gJson.graph.nodes);
+          }
+        } catch {
+          // ignore graph load error
+        }
+      }
+      void loadRepoList();
+    }
+
     async function loadAnalysis() {
       try {
         const res = await apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/analysis`);
@@ -235,42 +325,41 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           setRepository(json.repository);
 
           if (json.repository.stage === 'ready') {
-            const [filesRes, graphRes] = await Promise.all([
-              apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/files`),
-              apiFetch(`/api/repositories/${encodeURIComponent(targetRepoId)}/graph`),
-            ]);
-            if (filesRes.ok && !cancelled) {
-              const filesJson = await safeJson<{
-                tree: FileTreeNode[];
-                files: AnalyzedFileMeta[];
-              }>(filesRes);
-              setTree(filesJson.tree);
-              setFilesMeta(filesJson.files);
-
-              // Auto-select primary entry point or README
-              const defaultFile =
-                json.repository.overview?.entryPoints[0]?.file_path ||
-                filesJson.files.find((f) => f.path.toLowerCase() === 'readme.md')?.path ||
-                filesJson.files[0]?.path;
-              if (defaultFile) {
-                setSelectedFilePath(defaultFile);
-              }
-            }
-            if (graphRes.ok && !cancelled) {
-              try {
-                const gJson = await safeJson<{ graph?: KnowledgeGraph }>(graphRes);
-                if (gJson.graph?.nodes) {
-                  setGraphNodes(gJson.graph.nodes);
-                }
-              } catch {
-                // ignore graph load error
-              }
-            }
-            void loadRepoList();
+            await loadReadyAssets(json.repository);
             return;
           }
           if (json.repository.stage !== 'error') {
-            timer = setTimeout(() => void loadAnalysis(), 1000);
+            if (typeof EventSource !== 'undefined' && !eventSource) {
+              eventSource = new EventSource(
+                `/api/repositories/${encodeURIComponent(targetRepoId)}/events`,
+                { withCredentials: true }
+              );
+              eventSource.onmessage = (evt) => {
+                if (cancelled) return;
+                try {
+                  const data = JSON.parse(evt.data) as { repository?: RepositoryRecord };
+                  if (!data.repository) return;
+                  setRepository(data.repository);
+                  if (data.repository.stage === 'ready') {
+                    eventSource?.close();
+                    eventSource = null;
+                    void loadReadyAssets(data.repository);
+                  } else if (data.repository.stage === 'error') {
+                    eventSource?.close();
+                    eventSource = null;
+                  }
+                } catch {
+                  // ignore malformed SSE event
+                }
+              };
+              eventSource.onerror = () => {
+                eventSource?.close();
+                eventSource = null;
+                if (!cancelled) timer = setTimeout(() => void loadAnalysis(), 1500);
+              };
+            } else {
+              timer = setTimeout(() => void loadAnalysis(), 1200);
+            }
           }
         } else {
           timer = setTimeout(() => void loadAnalysis(), 1200);
@@ -285,6 +374,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
 
     return () => {
       cancelled = true;
+      eventSource?.close();
       if (timer) clearTimeout(timer);
     };
   }, [targetRepoId, loadRepoList, apiFetch]);
@@ -938,7 +1028,13 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
     setHighlightRange({ start_line: sym.start_line, end_line: sym.end_line });
   }, []);
 
-  const handleSelectDiagramNode = useCallback((node: DiagramVisualNode) => {
+  const handleSelectDiagramNode = useCallback((node: DiagramVisualNode | null) => {
+    if (!node) {
+      setSelectedGraphNodeId(null);
+      setSelectedNodeName(undefined);
+      setSelectedEdgeId(undefined);
+      return;
+    }
     setSelectedGraphNodeId(node.graphNodeId);
     setSelectedNodeName(node.label);
     setSelectedEdgeId(undefined);
@@ -1008,9 +1104,9 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           userMessage?: ChatMessage;
           assistantMessage?: ChatMessage;
           error?: string;
-        };
+        } = {};
 
-        const res = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
+        const streamRes = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages/stream`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1019,10 +1115,65 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             context: ctxToUse,
           }),
         });
-        json = await safeJson<typeof json>(res);
 
-        if (!res.ok) {
-          throw new Error(json.error || 'Unable to generate explanation.');
+        const isSse = streamRes.headers.get('content-type')?.includes('text/event-stream') && streamRes.body;
+        if (isSse && streamRes.ok) {
+          const streamMsgId = `stream_${Date.now()}`;
+          if (activeChatIdRef.current === chatId) {
+            setMessages((current) => [
+              ...current,
+              {
+                id: streamMsgId,
+                role: 'assistant',
+                content: '',
+                timestamp: new Date().toISOString(),
+              },
+            ]);
+          }
+          const reader = streamRes.body!.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = '';
+          let streamedText = '';
+
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              sseBuffer += decoder.decode(value, { stream: true });
+              const frames = sseBuffer.split('\n\n');
+              sseBuffer = frames.pop() ?? '';
+              for (const frame of frames) {
+                let evtName = 'message';
+                const dataLines: string[] = [];
+                for (const line of frame.split('\n')) {
+                  if (line.startsWith('event:')) evtName = line.slice(6).trim();
+                  else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+                }
+                if (dataLines.length === 0) continue;
+                const payload = JSON.parse(dataLines.join('\n')) as typeof json & { text?: string };
+                if (evtName === 'delta' && payload.text) {
+                  streamedText += payload.text;
+                  if (activeChatIdRef.current === chatId) {
+                    const snapshot = streamedText;
+                    setMessages((current) =>
+                      current.map((m) => (m.id === streamMsgId ? { ...m, content: snapshot } : m))
+                    );
+                  }
+                } else if (evtName === 'done') {
+                  json = payload;
+                } else if (evtName === 'error') {
+                  throw new Error(payload.error || 'Unable to generate explanation.');
+                }
+              }
+            }
+          } finally {
+            setMessages((current) => current.filter((m) => m.id !== streamMsgId));
+          }
+        } else {
+          json = await safeJson<typeof json>(streamRes);
+          if (!streamRes.ok) {
+            throw new Error(json.error || 'Unable to generate explanation.');
+          }
         }
 
         if (!json.userMessage || !json.assistantMessage) {
@@ -1152,6 +1303,11 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
     }
     setImportError(null);
     const targetInput = importUrl.trim();
+    const validationError = validateGitHubImportInput(targetInput);
+    if (validationError) {
+      setImportError(validationError);
+      return;
+    }
     try {
       const res = await apiFetch('/api/repositories/analyze', {
         method: 'POST',
@@ -1239,7 +1395,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#0B0D10] text-[#E6E9EF]">
       {/* Workspace Header Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232832] bg-[#111419] px-4">
+      <header className="relative z-30 mx-2 mt-2 flex h-12 shrink-0 items-center justify-between gap-4 rounded-2xl border border-[#232832] bg-[#111419] px-4">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/"
@@ -1252,21 +1408,22 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           <span className="text-[#323947]">/</span>
 
           {/* Repository Switcher */}
-          <select
-            aria-label="Select repository"
+          <ThemedSelect
+            ariaLabel="Select repository"
             value={targetRepoId}
-            onChange={(e) => navigate(`/workspace/${encodeURIComponent(e.target.value)}`)}
-            className="max-w-[240px] rounded border border-[#232832] bg-[#0B0D10] px-2.5 py-1 font-mono text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
-          >
-            {repositories.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.fullName} {r.isFeaturedDemo ? '(Demo)' : ''}
-              </option>
-            ))}
-            {!repositories.some((r) => r.id === targetRepoId) && (
-              <option value={targetRepoId}>{formatRepoIdLabel(targetRepoId)}</option>
-            )}
-          </select>
+            onChange={(nextRepoId) => navigate(`/workspace/${encodeURIComponent(nextRepoId)}`)}
+            options={[
+              ...repositories.map((r) => ({
+                value: r.id,
+                label: `${r.fullName}${r.isFeaturedDemo ? ' (Demo)' : ''}`,
+              })),
+              ...(!repositories.some((r) => r.id === targetRepoId)
+                ? [{ value: targetRepoId, label: formatRepoIdLabel(targetRepoId) }]
+                : []),
+            ]}
+            className="w-[220px] max-w-[240px]"
+            buttonClassName="px-2.5 py-1 font-mono text-xs"
+          />
 
           {!readOnly && <button
             type="button"
@@ -1331,6 +1488,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
               target="_blank"
               rel="noopener noreferrer"
               title="Open repository on GitHub"
+              aria-label="Open repository on GitHub"
               className="rounded border border-[#232832] p-1.5 text-[#9CA3AF] hover:text-[#E6E9EF]"
             >
               <ExternalLink className="h-3.5 w-3.5" />
@@ -1376,15 +1534,15 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             </button>}
             <Link
               to="/"
-              className="rounded-md border border-[#232832] px-3.5 py-2 text-xs text-[#D1D5DB] hover:text-white"
+              className="rounded-md border border-[#232832] px-3.5 py-2 text-xs text-[#D1D5DB] hover:text-[#E6E9EF]"
             >
               Back to Explore
             </Link>
           </div>
         </div>
       ) : (
-        <div className="flex flex-1 min-h-0 overflow-hidden select-text">
-          <nav aria-label="Workspace navigation" className="flex h-full w-11 shrink-0 flex-col items-center gap-1 border-r border-[#232832] bg-[#111419] py-2">
+        <div className="flex flex-1 min-h-0 gap-2 overflow-hidden p-2 select-text">
+          <nav aria-label="Workspace navigation" className="flex h-full w-11 shrink-0 flex-col items-center gap-1 rounded-2xl border border-[#232832] bg-[#111419] py-2 select-none">
             <Link
               to="/"
               title="Home"
@@ -1405,27 +1563,64 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                   : 'bg-sky-500/15 text-sky-300'
               }`}
             >
-              <Files className="h-4 w-4" />
+              <FolderTree className="h-4 w-4" />
             </button>
             <button
               type="button"
-              onClick={() => setChatCollapsed((collapsed) => !collapsed)}
-              title={chatCollapsed ? 'Show Plupus Chat' : 'Hide Plupus Chat'}
+              onClick={() => {
+                if (leftPanelMode !== 'chat' || chatCollapsed) {
+                  setLeftPanelMode('chat');
+                  setChatCollapsed(false);
+                } else {
+                  setChatCollapsed(true);
+                }
+              }}
+              title={chatCollapsed || leftPanelMode !== 'chat' ? 'Show Plupus Chat' : 'Hide Plupus Chat'}
               aria-label="Plupus Chat"
-              aria-pressed={!chatCollapsed}
-              className={`rounded-md p-2 transition-colors ${
-                chatCollapsed
-                  ? 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
-                  : 'bg-sky-500/15 text-sky-300'
+              aria-pressed={!chatCollapsed && leftPanelMode === 'chat'}
+              className={`rounded-md p-2 transition-colors cursor-pointer ${
+                !chatCollapsed && leftPanelMode === 'chat'
+                  ? 'bg-sky-500/15 text-sky-300'
+                  : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
               }`}
             >
               <MessageSquare className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (leftPanelMode === 'interview' && !chatCollapsed) {
+                  setLeftPanelMode('chat');
+                } else {
+                  setLeftPanelMode('interview');
+                  setChatCollapsed(false);
+                }
+              }}
+              title={leftPanelMode === 'interview' && !chatCollapsed ? 'Return to Plupus Chat' : 'Interview Mode'}
+              aria-label="Interview Mode"
+              aria-pressed={!chatCollapsed && leftPanelMode === 'interview'}
+              className={`rounded-md p-2 transition-colors cursor-pointer ${
+                !chatCollapsed && leftPanelMode === 'interview'
+                  ? 'bg-sky-500/15 text-sky-300'
+                  : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
+              }`}
+            >
+              <GraduationCap className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAppTheme(appTheme === 'dark' ? 'light' : 'dark')}
+              title={appTheme === 'dark' ? 'Switch to Light Mode (Icy Glass)' : 'Switch to Dark Mode'}
+              aria-label={appTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="mt-auto rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300 transition-colors cursor-pointer"
+            >
+              {appTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
             <Link
               to="/settings"
               title="Settings"
               aria-label="Settings"
-              className="mt-auto rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300"
+              className="rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300"
             >
               <Settings className="h-4 w-4" />
             </Link>
@@ -1435,9 +1630,9 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
 
           {/* Panel A: Chat */}
           {!chatCollapsed && (
-            <div style={{ width: `${leftWidth}%` }} className="h-full min-w-[240px] shrink-0">
+            <div style={{ width: `${leftWidth}%` }} className="h-full min-w-[240px] shrink-0 overflow-hidden rounded-2xl border border-[#232832]">
               {readOnly ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 border-r border-[#232832] bg-[#111419] p-6 text-center">
+                <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#111419] p-6 text-center">
                   <MessageSquare className="h-6 w-6 text-sky-400" />
                   <h2 className="text-sm font-semibold text-[#F3F4F6]">Explore the featured demo</h2>
                   <p className="text-xs leading-relaxed text-[#9CA3AF]">
@@ -1450,6 +1645,35 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                     Sign in
                   </Link>
                 </div>
+              ) : leftPanelMode === 'interview' ? (
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center bg-[#111419] text-xs text-[#9CA3AF]">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
+                      Loading Interview Prep...
+                    </div>
+                  }
+                >
+                  <InterviewPanel
+                    repositoryId={repository.id}
+                    repositoryName={repository.name}
+                    context={currentChatContext}
+                    hasCustomGeminiKey={hasCustomGeminiKey}
+                    onQuickApplyGeminiKey={(key) => handleQuickApplyGeminiKey(key)}
+                    onCollapse={() => setChatCollapsed(true)}
+                    onOpenCitation={(fp, s, e) => openCodeLocation(fp, s, e)}
+                    onTraceCode={handleTraceCode}
+                    filePaths={filesMeta.map((f) => f.path)}
+                    currentFilePath={selectedFilePath ?? undefined}
+                    currentSymbols={(fileData?.symbols ?? []).map((s) => s.name)}
+                    graphNodes={graphNodes}
+                    moduleNames={(repository.overview?.majorModules ?? []).map((m) => m.name)}
+                    libraries={[
+                      ...(repository.overview?.frameworks ?? []),
+                      ...(repository.overview?.infrastructureTools ?? []),
+                    ]}
+                  />
+                </Suspense>
               ) : <ChatPanel
                 repositoryName={repository.name}
                 onCollapse={() => setChatCollapsed(true)}
@@ -1486,21 +1710,20 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             <div
               role="separator"
               aria-orientation="vertical"
-              onMouseDown={() => {
-                draggingDivider.current = 'left';
-              }}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
+              onMouseDown={(e) => startDraggingDivider('left', e)}
+              className="w-2 shrink-0 cursor-col-resize select-none rounded-full bg-transparent hover:bg-sky-500/40 transition-colors"
             />
           )}
 
           {/* Panel B: File Explorer */}
           {!filesCollapsed && (
-            <div style={{ width: `${midWidth}%` }} className="h-full min-w-[200px] shrink-0">
+            <div style={{ width: `${midWidth}%` }} className="flex h-full min-w-[200px] shrink-0 flex-col overflow-hidden rounded-l-2xl border-y border-l border-r border-[#232832]">
               {progressError && (
                 <p role="alert" className="border-b border-rose-900/50 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-300">
                   {progressError}
                 </p>
               )}
+              <div className="min-h-0 flex-1">
               <FileExplorerPanel
                 tree={tree}
                 filesMeta={filesMeta}
@@ -1512,6 +1735,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 incomingDeps={fileData?.incomingDependencies ?? []}
                 outgoingDeps={fileData?.outgoingDependencies ?? []}
               />
+              </div>
             </div>
           )}
 
@@ -1520,15 +1744,21 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             <div
               role="separator"
               aria-orientation="vertical"
-              onMouseDown={() => {
-                draggingDivider.current = 'mid';
-              }}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
+              onMouseDown={(e) => startDraggingDivider('mid', e)}
+              className="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize select-none bg-transparent hover:bg-sky-500/40 transition-colors"
             />
           )}
 
           {/* Panel C: Code & Visual Exploration */}
-          <div className="flex-1 h-full min-w-[360px]">
+          <div className={`flex-1 h-full min-w-[360px] overflow-hidden border-[#232832] ${filesCollapsed ? 'rounded-2xl border' : 'rounded-r-2xl border-y border-r'}`}>
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center bg-[#0B0D10] text-xs text-[#9CA3AF]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
+                  Loading panel...
+                </div>
+              }
+            >
             {explorationMode === 'diagrams' ? (
               <DiagramExplorerPanel
                 repositoryId={repository.id}
@@ -1587,6 +1817,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 onCompleteStep={(stepIndex) => void markTourStepComplete(stepIndex)}
               />
             )}
+            </Suspense>
           </div>
           </div>
         </div>
@@ -1594,14 +1825,27 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
 
       {/* Quick Import Modal */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#232832] bg-[#111419] p-5 space-y-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowImportModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quick-import-title"
+            className="w-full max-w-md rounded-xl border border-[#232832] bg-[#111419] p-5 space-y-4 shadow-xl"
+          >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#F3F4F6]">Import GitHub Repository</h3>
+              <h3 id="quick-import-title" className="text-sm font-semibold text-[#F3F4F6]">
+                Import GitHub Repository
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowImportModal(false)}
-                className="text-xs text-[#9CA3AF] hover:text-white cursor-pointer"
+                aria-label="Close import modal"
+                className="text-xs text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
               >
                 Close
               </button>
@@ -1620,7 +1864,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 <button
                   type="button"
                   onClick={() => setShowImportModal(false)}
-                  className="rounded-md border border-[#232832] px-3 py-1.5 text-xs text-[#9CA3AF] hover:text-white cursor-pointer"
+                  className="rounded-md border border-[#232832] px-3 py-1.5 text-xs text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
                 >
                   Cancel
                 </button>

@@ -4,7 +4,21 @@ import Database from 'better-sqlite3';
 import { config } from '../config.ts';
 import { redactSecrets } from '../redaction.ts';
 import { runMigrations } from './migrate.ts';
-import type { DiagramType } from '../../src/types/codebase.ts';
+import {
+  hydrateFromSupabase,
+  shouldSyncAuditEvent,
+  syncDelete,
+  syncPatch,
+  syncSessionTouchThrottled,
+  syncUpsert,
+} from './supabaseSync.ts';
+import type {
+  DiagramType,
+  InterviewFocus,
+  InterviewLevel,
+  InterviewScorecard,
+  InterviewSessionRecord,
+} from '../../src/types/codebase.ts';
 
 export interface StoredUser {
   id: string;
@@ -213,10 +227,31 @@ function insertSession(db: Database.Database, session: NewSession): void {
     session.ip,
     session.userAgent
   );
+  syncUpsert(
+    'sessions',
+    {
+      id_hash: session.idHash,
+      user_id: session.userId,
+      created_at: session.now,
+      last_seen_at: session.now,
+      expires_at: session.expiresAt,
+      ip: session.ip,
+      user_agent: session.userAgent,
+      revoked_at: null,
+    },
+    'id_hash'
+  );
 }
 
 export function initializeDatabase(): void {
   getDatabase();
+}
+
+export async function hydrateDatabaseFromSupabase(override?: {
+  supabaseUrl: string;
+  serviceRoleKey: string;
+}): Promise<void> {
+  await hydrateFromSupabase(getDatabase(), override);
 }
 
 export function closeDatabase(): void {
@@ -251,12 +286,31 @@ export function findUserById(userId: string): StoredUser | undefined {
 export function insertUser(user: Pick<StoredUser, 'id' | 'email' | 'name' | 'role' | 'passwordHash'>): boolean {
   const now = Date.now();
   try {
+    const cleanEmail = user.email.trim().toLowerCase();
+    const cleanName = user.name.trim();
     getDatabase()
       .prepare(`
         INSERT INTO users (id, email, name, role, password_hash, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
       `)
-      .run(user.id, user.email.trim().toLowerCase(), user.name.trim(), user.role, user.passwordHash, now, now);
+      .run(user.id, cleanEmail, cleanName, user.role, user.passwordHash, now, now);
+    syncUpsert(
+      'users',
+      {
+        id: user.id,
+        email: cleanEmail,
+        name: cleanName,
+        role: user.role,
+        email_verified_at: null,
+        password_hash: user.passwordHash,
+        created_at: now,
+        updated_at: now,
+        failed_logins: 0,
+        locked_until: null,
+        deleted_at: null,
+      },
+      'id'
+    );
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('UNIQUE constraint failed: users.email')) {
@@ -357,7 +411,42 @@ export function createOAuthUser(
     return 'created' as const;
   });
   try {
-    return create();
+    const outcome = create();
+    if (outcome === 'created') {
+      const now = account.now;
+      syncUpsert(
+        'users',
+        {
+          id: user.id,
+          email: user.email.trim().toLowerCase(),
+          name: user.name.trim(),
+          role: user.role,
+          email_verified_at: user.emailVerifiedAt,
+          password_hash: null,
+          created_at: now,
+          updated_at: now,
+          failed_logins: 0,
+          locked_until: null,
+          deleted_at: null,
+        },
+        'id'
+      );
+      syncUpsert(
+        'oauth_accounts',
+        {
+          id: account.id,
+          user_id: user.id,
+          provider,
+          provider_user_id: account.providerUserId,
+          provider_login: account.providerLogin,
+          avatar_url: account.avatarUrl,
+          created_at: now,
+          last_login_at: now,
+        },
+        'id'
+      );
+    }
+    return outcome;
   } catch (error) {
     if (error instanceof Error && error.message.includes('UNIQUE constraint failed: oauth_accounts.')) {
       return 'oauth_account_exists';
@@ -454,6 +543,11 @@ export function refreshOAuthAccount(
     SET provider_login = ?, avatar_url = ?, last_login_at = ?
     WHERE provider = ? AND provider_user_id = ?
   `).run(providerLogin, avatarUrl, now, provider, providerUserId);
+  syncPatch(
+    'oauth_accounts',
+    `provider=eq.${encodeURIComponent(provider)}&provider_user_id=eq.${encodeURIComponent(providerUserId)}`,
+    { provider_login: providerLogin, avatar_url: avatarUrl, last_login_at: now }
+  );
 }
 
 export function linkOAuthAccount(account: {
@@ -481,6 +575,20 @@ export function linkOAuthAccount(account: {
       account.now,
       account.now
     );
+    syncUpsert(
+      'oauth_accounts',
+      {
+        id: account.id,
+        user_id: account.userId,
+        provider,
+        provider_user_id: account.providerUserId,
+        provider_login: account.providerLogin,
+        avatar_url: account.avatarUrl,
+        created_at: account.now,
+        last_login_at: account.now,
+      },
+      'id'
+    );
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('UNIQUE constraint failed: oauth_accounts.')) {
@@ -491,16 +599,29 @@ export function linkOAuthAccount(account: {
 }
 
 export function unlinkOAuthAccount(userId: string, provider: OAuthProvider = 'github'): boolean {
-  return getDatabase()
-    .prepare('DELETE FROM oauth_accounts WHERE user_id = ? AND provider = ?')
-    .run(userId, provider).changes > 0;
+  const deleted =
+    getDatabase()
+      .prepare('DELETE FROM oauth_accounts WHERE user_id = ? AND provider = ?')
+      .run(userId, provider).changes > 0;
+  if (deleted) {
+    syncDelete(
+      'oauth_accounts',
+      `user_id=eq.${encodeURIComponent(userId)}&provider=eq.${encodeURIComponent(provider)}`
+    );
+  }
+  return deleted;
 }
 
 export function deleteUserAccount(userId: string): boolean {
-  return getDatabase().prepare('DELETE FROM users WHERE id = ?').run(userId).changes > 0;
+  const deleted = getDatabase().prepare('DELETE FROM users WHERE id = ?').run(userId).changes > 0;
+  if (deleted) {
+    syncDelete('users', `id=eq.${encodeURIComponent(userId)}`);
+  }
+  return deleted;
 }
 
 export function createOAuthState(state: OAuthStateRecord): void {
+  const provider = state.provider ?? 'github';
   getDatabase().prepare(`
     INSERT INTO oauth_states (
       state_hash, code_verifier_enc, provider, purpose, user_id, redirect_after, created_at, expires_at, used_at
@@ -508,13 +629,28 @@ export function createOAuthState(state: OAuthStateRecord): void {
   `).run(
     state.stateHash,
     state.codeVerifierEnc,
-    state.provider ?? 'github',
+    provider,
     state.purpose,
     state.userId,
     state.redirectAfter,
     state.createdAt,
     state.expiresAt,
     state.usedAt
+  );
+  syncUpsert(
+    'oauth_states',
+    {
+      state_hash: state.stateHash,
+      code_verifier_enc: state.codeVerifierEnc,
+      provider,
+      purpose: state.purpose,
+      user_id: state.userId,
+      redirect_after: state.redirectAfter,
+      created_at: state.createdAt,
+      expires_at: state.expiresAt,
+      used_at: state.usedAt,
+    },
+    'state_hash'
   );
 }
 
@@ -542,7 +678,11 @@ export function consumeOAuthState(
     if (updated.changes !== 1) return undefined;
     return toOAuthStateRecord({ ...row, used_at: now });
   });
-  return consume();
+  const consumed = consume();
+  if (consumed) {
+    syncPatch('oauth_states', `state_hash=eq.${encodeURIComponent(stateHash)}`, { used_at: now });
+  }
+  return consumed;
 }
 
 export function saveGithubAppInstallation(installation: GithubAppInstallationRecord): void {
@@ -565,6 +705,20 @@ export function saveGithubAppInstallation(installation: GithubAppInstallationRec
     installation.tokenExpiresAt,
     installation.createdAt,
     installation.lastUsedAt
+  );
+  syncUpsert(
+    'github_app_installations',
+    {
+      user_id: installation.userId,
+      installation_id: installation.installationId,
+      account_login: installation.accountLogin,
+      access_token_enc: installation.accessTokenEnc,
+      token_expires_at: installation.tokenExpiresAt,
+      created_at: installation.createdAt,
+      last_used_at: installation.lastUsedAt,
+      revoked_at: null,
+    },
+    'user_id,installation_id'
   );
 }
 
@@ -595,18 +749,36 @@ export function updateGithubAppInstallationToken(
   tokenExpiresAt: number,
   now: number
 ): boolean {
-  return getDatabase().prepare(`
-    UPDATE github_app_installations
-    SET access_token_enc = ?, token_expires_at = ?, last_used_at = ?
-    WHERE user_id = ? AND installation_id = ? AND revoked_at IS NULL
-  `).run(accessTokenEnc, tokenExpiresAt, now, userId, installationId).changes > 0;
+  const updated =
+    getDatabase().prepare(`
+      UPDATE github_app_installations
+      SET access_token_enc = ?, token_expires_at = ?, last_used_at = ?
+      WHERE user_id = ? AND installation_id = ? AND revoked_at IS NULL
+    `).run(accessTokenEnc, tokenExpiresAt, now, userId, installationId).changes > 0;
+  if (updated) {
+    syncPatch(
+      'github_app_installations',
+      `user_id=eq.${encodeURIComponent(userId)}&installation_id=eq.${encodeURIComponent(installationId)}`,
+      { access_token_enc: accessTokenEnc, token_expires_at: tokenExpiresAt, last_used_at: now }
+    );
+  }
+  return updated;
 }
 
 export function revokeGithubAppInstallation(userId: string, installationId: string, now: number): boolean {
-  return getDatabase().prepare(`
-    UPDATE github_app_installations SET revoked_at = ?, access_token_enc = ''
-    WHERE user_id = ? AND installation_id = ? AND revoked_at IS NULL
-  `).run(now, userId, installationId).changes > 0;
+  const updated =
+    getDatabase().prepare(`
+      UPDATE github_app_installations SET revoked_at = ?, access_token_enc = ''
+      WHERE user_id = ? AND installation_id = ? AND revoked_at IS NULL
+    `).run(now, userId, installationId).changes > 0;
+  if (updated) {
+    syncPatch(
+      'github_app_installations',
+      `user_id=eq.${encodeURIComponent(userId)}&installation_id=eq.${encodeURIComponent(installationId)}`,
+      { revoked_at: now, access_token_enc: '' }
+    );
+  }
+  return updated;
 }
 
 function toUserApiKeyRecord(row: Record<string, unknown> | undefined): UserApiKeyRecord | undefined {
@@ -656,6 +828,23 @@ export function saveUserApiKey(
     key.model,
     now
   );
+  syncUpsert(
+    'user_api_keys',
+    {
+      id: key.id,
+      user_id: key.userId,
+      provider: key.provider,
+      ciphertext: key.ciphertext,
+      iv: key.iv,
+      auth_tag: key.authTag,
+      key_version: key.keyVersion,
+      last4: key.last4,
+      model: key.model,
+      created_at: now,
+      last_used_at: null,
+    },
+    'user_id,provider'
+  );
 }
 
 export function getUserApiKey(userId: string, provider: UserApiKeyProvider): UserApiKeyRecord | undefined {
@@ -697,12 +886,25 @@ export function updateUserApiKeyModel(
   getDatabase()
     .prepare('UPDATE user_api_keys SET model = ? WHERE user_id = ? AND provider = ?')
     .run(model, userId, provider);
+  syncPatch(
+    'user_api_keys',
+    `user_id=eq.${encodeURIComponent(userId)}&provider=eq.${encodeURIComponent(provider)}`,
+    { model }
+  );
 }
 
 export function deleteUserApiKey(userId: string, provider: UserApiKeyProvider): boolean {
-  return getDatabase()
-    .prepare('DELETE FROM user_api_keys WHERE user_id = ? AND provider = ?')
-    .run(userId, provider).changes > 0;
+  const deleted =
+    getDatabase()
+      .prepare('DELETE FROM user_api_keys WHERE user_id = ? AND provider = ?')
+      .run(userId, provider).changes > 0;
+  if (deleted) {
+    syncDelete(
+      'user_api_keys',
+      `user_id=eq.${encodeURIComponent(userId)}&provider=eq.${encodeURIComponent(provider)}`
+    );
+  }
+  return deleted;
 }
 
 export function recordFailedLogin(
@@ -725,16 +927,27 @@ export function recordFailedLogin(
   const row = db
     .prepare('SELECT failed_logins, locked_until FROM users WHERE id = ?')
     .get(userId) as { failed_logins: number; locked_until: number | null } | undefined;
-  return {
+  const result = {
     failedLogins: row?.failed_logins ?? 0,
     lockedUntil: row?.locked_until ?? null,
   };
+  syncPatch('users', `id=eq.${encodeURIComponent(userId)}`, {
+    failed_logins: result.failedLogins,
+    locked_until: result.lockedUntil,
+    updated_at: now,
+  });
+  return result;
 }
 
 export function clearFailedLogins(userId: string, now: number): void {
   getDatabase()
     .prepare('UPDATE users SET failed_logins = 0, locked_until = NULL, updated_at = ? WHERE id = ?')
     .run(now, userId);
+  syncPatch('users', `id=eq.${encodeURIComponent(userId)}`, {
+    failed_logins: 0,
+    locked_until: null,
+    updated_at: now,
+  });
 }
 
 export function createSession(session: NewSession): void {
@@ -765,11 +978,13 @@ export function findSessionByHash(
   if (session.expiresAt <= now || now - session.lastSeenAt >= idleTimeoutMs) {
     db.prepare('UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL')
       .run(now, idHash);
+    syncPatch('sessions', `id_hash=eq.${encodeURIComponent(idHash)}`, { revoked_at: now });
     return undefined;
   }
 
   db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id_hash = ? AND revoked_at IS NULL')
     .run(now, idHash);
+  syncSessionTouchThrottled(idHash, now);
   return {
     session: { ...session, lastSeenAt: now },
     user: {
@@ -788,6 +1003,13 @@ export function revokeSession(idHash: string, userId: string, now: number): bool
       WHERE id_hash = ? AND user_id = ? AND revoked_at IS NULL
     `)
     .run(now, idHash, userId);
+  if (result.changes > 0) {
+    syncPatch(
+      'sessions',
+      `id_hash=eq.${encodeURIComponent(idHash)}&user_id=eq.${encodeURIComponent(userId)}`,
+      { revoked_at: now }
+    );
+  }
   return result.changes > 0;
 }
 
@@ -795,6 +1017,11 @@ export function revokeAllSessions(userId: string, now: number): void {
   getDatabase()
     .prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
     .run(now, userId);
+  syncPatch(
+    'sessions',
+    `user_id=eq.${encodeURIComponent(userId)}&revoked_at=is.null`,
+    { revoked_at: now }
+  );
 }
 
 export function changePasswordAndRotateSession(
@@ -817,7 +1044,21 @@ export function changePasswordAndRotateSession(
     insertSession(db, session);
     return true;
   });
-  return change();
+  const ok = change();
+  if (ok) {
+    syncPatch('users', `id=eq.${encodeURIComponent(userId)}`, {
+      password_hash: passwordHash,
+      updated_at: session.now,
+      failed_logins: 0,
+      locked_until: null,
+    });
+    syncPatch(
+      'sessions',
+      `user_id=eq.${encodeURIComponent(userId)}&id_hash=neq.${encodeURIComponent(session.idHash)}&revoked_at=is.null`,
+      { revoked_at: session.now }
+    );
+  }
+  return ok;
 }
 
 export function listActiveSessions(
@@ -862,6 +1103,7 @@ export function recordAuditEvent(event: {
   createdAt: number;
   detail?: Record<string, unknown>;
 }): void {
+  const detailJson = event.detail ? JSON.stringify(event.detail) : null;
   getDatabase()
     .prepare(`
       INSERT INTO audit_log (id, user_id, event, ip, user_agent, created_at, detail_json)
@@ -874,8 +1116,23 @@ export function recordAuditEvent(event: {
       event.ip,
       event.userAgent,
       event.createdAt,
-      event.detail ? JSON.stringify(event.detail) : null
+      detailJson
     );
+  if (shouldSyncAuditEvent(event.event)) {
+    syncUpsert(
+      'audit_log',
+      {
+        id: event.id,
+        user_id: event.userId ?? null,
+        event: event.event,
+        ip: event.ip,
+        user_agent: event.userAgent,
+        created_at: event.createdAt,
+        detail_json: detailJson,
+      },
+      'id'
+    );
+  }
 }
 
 function toChatRecord(row: Record<string, unknown> | undefined): ChatRecord | undefined {
@@ -927,6 +1184,18 @@ export function createChat(chat: {
       VALUES (?, ?, ?, ?, ?, ?)
     `)
     .run(chat.id, chat.userId, chat.repositoryId, chat.title, chat.now, chat.now);
+  syncUpsert(
+    'chats',
+    {
+      id: chat.id,
+      user_id: chat.userId,
+      repository_id: chat.repositoryId,
+      title: chat.title,
+      created_at: chat.now,
+      updated_at: chat.now,
+    },
+    'id'
+  );
   return {
     ...chat,
     createdAt: chat.now,
@@ -944,9 +1213,10 @@ export function getChat(userId: string, chatId: string): ChatRecord | undefined 
 export function listChatsForRepository(userId: string, repositoryId: string): ChatRecord[] {
   const rows = getDatabase()
     .prepare(`
-      SELECT * FROM chats
-      WHERE user_id = ? AND repository_id = ?
-      ORDER BY updated_at DESC, id DESC
+      SELECT c.* FROM chats c
+      WHERE c.user_id = ? AND c.repository_id = ?
+        AND NOT EXISTS (SELECT 1 FROM interview_sessions s WHERE s.chat_id = c.id)
+      ORDER BY c.updated_at DESC, c.id DESC
     `)
     .all(userId, repositoryId) as Record<string, unknown>[];
   return rows.map((row) => toChatRecord(row)!);
@@ -956,6 +1226,13 @@ export function renameChat(userId: string, chatId: string, title: string, now: n
   const result = getDatabase()
     .prepare('UPDATE chats SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?')
     .run(title, now, chatId, userId);
+  if (result.changes > 0) {
+    syncPatch(
+      'chats',
+      `id=eq.${encodeURIComponent(chatId)}&user_id=eq.${encodeURIComponent(userId)}`,
+      { title, updated_at: now }
+    );
+  }
   return result.changes > 0;
 }
 
@@ -963,6 +1240,9 @@ export function deleteChat(userId: string, chatId: string): boolean {
   const result = getDatabase()
     .prepare('DELETE FROM chats WHERE id = ? AND user_id = ?')
     .run(chatId, userId);
+  if (result.changes > 0) {
+    syncDelete('chats', `id=eq.${encodeURIComponent(chatId)}&user_id=eq.${encodeURIComponent(userId)}`);
+  }
   return result.changes > 0;
 }
 
@@ -972,6 +1252,12 @@ export function clearChats(userId: string, repositoryId?: string): number {
         .prepare('DELETE FROM chats WHERE user_id = ? AND repository_id = ?')
         .run(userId, repositoryId)
     : getDatabase().prepare('DELETE FROM chats WHERE user_id = ?').run(userId);
+  if (result.changes > 0) {
+    const filter = repositoryId
+      ? `user_id=eq.${encodeURIComponent(userId)}&repository_id=eq.${encodeURIComponent(repositoryId)}`
+      : `user_id=eq.${encodeURIComponent(userId)}`;
+    syncDelete('chats', filter);
+  }
   return result.changes;
 }
 
@@ -1032,14 +1318,37 @@ export function saveChatMessage(
     return true;
   });
   if (!save()) return undefined;
+  const citationsJson = message.citations === undefined ? null : JSON.stringify(message.citations);
+  const confidenceJson = message.confidence === undefined ? null : JSON.stringify(message.confidence);
+  const updatedChat = getChat(userId, chatId);
+  if (updatedChat) {
+    syncPatch('chats', `id=eq.${encodeURIComponent(chatId)}`, {
+      title: updatedChat.title,
+      updated_at: updatedChat.updatedAt,
+    });
+  }
+  syncUpsert(
+    'messages',
+    {
+      id: message.id,
+      chat_id: chatId,
+      role: message.role,
+      content: message.content,
+      context_label: message.contextLabel ?? null,
+      citations_json: citationsJson,
+      confidence_json: confidenceJson,
+      created_at: message.createdAt,
+    },
+    'id'
+  );
   return {
     id: message.id,
     chatId,
     role: message.role,
     content: message.content,
     contextLabel: message.contextLabel ?? null,
-    citationsJson: message.citations === undefined ? null : JSON.stringify(message.citations),
-    confidenceJson: message.confidence === undefined ? null : JSON.stringify(message.confidence),
+    citationsJson,
+    confidenceJson,
     createdAt: message.createdAt,
   };
 }
@@ -1166,6 +1475,18 @@ export function saveUserPreferences(
       preferences.chatRetentionDays,
       now
     );
+  syncUpsert(
+    'user_preferences',
+    {
+      user_id: userId,
+      editor_font_size: preferences.editorFontSize,
+      default_diagram_type: preferences.defaultDiagramType,
+      show_minimap: preferences.showMinimap ? 1 : 0,
+      chat_retention_days: preferences.chatRetentionDays,
+      updated_at: now,
+    },
+    'user_id'
+  );
   return { userId, ...preferences, updatedAt: now };
 }
 
@@ -1193,6 +1514,11 @@ export function markExploredItem(
       ON CONFLICT(user_id, repository_id, node_id) DO UPDATE SET visited_at = excluded.visited_at
     `)
     .run(userId, repositoryId, nodeId, visitedAt);
+  syncUpsert(
+    'explored_items',
+    { user_id: userId, repository_id: repositoryId, node_id: nodeId, visited_at: visitedAt },
+    'user_id,repository_id,node_id'
+  );
 }
 
 export function listTourProgress(userId: string, repositoryId: string): TourProgressRecord[] {
@@ -1225,6 +1551,17 @@ export function completeTourStep(
       DO UPDATE SET completed_at = excluded.completed_at
     `)
     .run(userId, repositoryId, tourId, stepIndex, completedAt);
+  syncUpsert(
+    'tour_progress',
+    {
+      user_id: userId,
+      repository_id: repositoryId,
+      tour_id: tourId,
+      step_index: stepIndex,
+      completed_at: completedAt,
+    },
+    'user_id,repository_id,tour_id,step_index'
+  );
 }
 
 export function deleteExpiredChats(now = Date.now()): number {
@@ -1261,13 +1598,19 @@ export function startDailyChatRetentionCleanup(): void {
 }
 
 export function setPublicRepositoryOwner(repositoryId: string, userId: string): void {
+  const now = Date.now();
   getDatabase()
     .prepare(`
       INSERT INTO public_repository_owners (repository_id, user_id, created_at)
       VALUES (?, ?, ?)
       ON CONFLICT(repository_id) DO UPDATE SET user_id = excluded.user_id
     `)
-    .run(repositoryId, userId, Date.now());
+    .run(repositoryId, userId, now);
+  syncUpsert(
+    'public_repository_owners',
+    { repository_id: repositoryId, user_id: userId, created_at: now },
+    'repository_id'
+  );
 }
 
 export function getPublicRepositoryOwner(repositoryId: string): string | undefined {
@@ -1284,6 +1627,13 @@ export function listPublicRepositoryIds(userId: string): string[] {
   return rows.map((row) => row.repository_id);
 }
 
+export function getGeminiDailyUsage(userId: string, utcDate: string): number {
+  const row = getDatabase()
+    .prepare('SELECT request_count FROM gemini_daily_usage WHERE user_id = ? AND utc_date = ?')
+    .get(userId, utcDate) as { request_count?: number } | undefined;
+  return Number(row?.request_count ?? 0);
+}
+
 export function consumeGeminiDailyQuota(userId: string, utcDate: string, cap: number): boolean {
   const db = getDatabase();
   const consume = db.transaction(() => {
@@ -1298,7 +1648,15 @@ export function consumeGeminiDailyQuota(userId: string, utcDate: string, cap: nu
     `).run(userId, utcDate);
     return true;
   });
-  return consume();
+  const ok = consume();
+  if (ok) {
+    syncUpsert(
+      'gemini_daily_usage',
+      { user_id: userId, utc_date: utcDate, request_count: getGeminiDailyUsage(userId, utcDate) },
+      'user_id,utc_date'
+    );
+  }
+  return ok;
 }
 
 export function refundGeminiDailyQuota(userId: string, utcDate: string): void {
@@ -1309,4 +1667,184 @@ export function refundGeminiDailyQuota(userId: string, utcDate: string): void {
       WHERE user_id = ? AND utc_date = ? AND request_count > 0
     `)
     .run(userId, utcDate);
+  syncUpsert(
+    'gemini_daily_usage',
+    { user_id: userId, utc_date: utcDate, request_count: getGeminiDailyUsage(userId, utcDate) },
+    'user_id,utc_date'
+  );
+}
+
+function toInterviewSessionRecord(row: Record<string, unknown> | undefined): InterviewSessionRecord | undefined {
+  if (!row) return undefined;
+  let focusFiles: string[] = [];
+  let scorecard: InterviewScorecard | undefined;
+  try {
+    const parsed = JSON.parse(String(row.focus_files_json ?? '[]')) as unknown;
+    if (Array.isArray(parsed)) {
+      focusFiles = parsed.filter((v): v is string => typeof v === 'string');
+    }
+  } catch {
+    focusFiles = [];
+  }
+  if (typeof row.scorecard_json === 'string' && row.scorecard_json) {
+    try {
+      scorecard = JSON.parse(row.scorecard_json) as InterviewScorecard;
+    } catch {
+      scorecard = undefined;
+    }
+  }
+  return {
+    id: String(row.id),
+    chatId: String(row.chat_id),
+    repositoryId: String(row.repository_id),
+    focus: String(row.focus) as InterviewFocus,
+    level: String(row.level) as InterviewLevel,
+    maxQuestions: Number(row.max_questions),
+    questionsAsked: Number(row.questions_asked),
+    status: row.status === 'completed' ? 'completed' : 'active',
+    focusFiles,
+    scorecard,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export function createInterviewSession(input: {
+  id: string;
+  chatId: string;
+  userId: string;
+  repositoryId: string;
+  focus: InterviewFocus;
+  level: InterviewLevel;
+  maxQuestions: number;
+  questionsAsked: number;
+  focusFiles: string[];
+  now: number;
+}): InterviewSessionRecord {
+  getDatabase()
+    .prepare(`
+      INSERT INTO interview_sessions (
+        id, chat_id, user_id, repository_id, focus, level,
+        max_questions, questions_asked, status, focus_files_json,
+        scorecard_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?)
+    `)
+    .run(
+      input.id,
+      input.chatId,
+      input.userId,
+      input.repositoryId,
+      input.focus,
+      input.level,
+      input.maxQuestions,
+      input.questionsAsked,
+      JSON.stringify(input.focusFiles),
+      input.now,
+      input.now
+    );
+  syncUpsert(
+    'interview_sessions',
+    {
+      id: input.id,
+      chat_id: input.chatId,
+      user_id: input.userId,
+      repository_id: input.repositoryId,
+      focus: input.focus,
+      level: input.level,
+      max_questions: input.maxQuestions,
+      questions_asked: input.questionsAsked,
+      status: 'active',
+      focus_files_json: JSON.stringify(input.focusFiles),
+      scorecard_json: null,
+      created_at: input.now,
+      updated_at: input.now,
+    },
+    'id'
+  );
+  return {
+    id: input.id,
+    chatId: input.chatId,
+    repositoryId: input.repositoryId,
+    focus: input.focus,
+    level: input.level,
+    maxQuestions: input.maxQuestions,
+    questionsAsked: input.questionsAsked,
+    status: 'active',
+    focusFiles: input.focusFiles,
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
+}
+
+export function getInterviewSessionByChatId(
+  userId: string,
+  chatId: string
+): InterviewSessionRecord | undefined {
+  const row = getDatabase()
+    .prepare('SELECT * FROM interview_sessions WHERE user_id = ? AND chat_id = ?')
+    .get(userId, chatId) as Record<string, unknown> | undefined;
+  return toInterviewSessionRecord(row);
+}
+
+export function listInterviewSessionsForRepository(
+  userId: string,
+  repositoryId: string
+): InterviewSessionRecord[] {
+  const rows = getDatabase()
+    .prepare(`
+      SELECT * FROM interview_sessions
+      WHERE user_id = ? AND repository_id = ?
+      ORDER BY updated_at DESC, id DESC
+    `)
+    .all(userId, repositoryId) as Record<string, unknown>[];
+  return rows.map((row) => toInterviewSessionRecord(row)!);
+}
+
+export function updateInterviewSessionProgress(
+  userId: string,
+  chatId: string,
+  questionsAsked: number,
+  now: number
+): InterviewSessionRecord | undefined {
+  const updated =
+    getDatabase()
+      .prepare(`
+        UPDATE interview_sessions
+        SET questions_asked = ?, updated_at = ?
+        WHERE user_id = ? AND chat_id = ?
+      `)
+      .run(questionsAsked, now, userId, chatId).changes > 0;
+  if (updated) {
+    syncPatch(
+      'interview_sessions',
+      `user_id=eq.${encodeURIComponent(userId)}&chat_id=eq.${encodeURIComponent(chatId)}`,
+      { questions_asked: questionsAsked, updated_at: now }
+    );
+  }
+  return getInterviewSessionByChatId(userId, chatId);
+}
+
+export function completeInterviewSession(
+  userId: string,
+  chatId: string,
+  scorecard: InterviewScorecard,
+  now: number
+): InterviewSessionRecord | undefined {
+  const scorecardJson = JSON.stringify(scorecard);
+  const updated =
+    getDatabase()
+      .prepare(`
+        UPDATE interview_sessions
+        SET status = 'completed', scorecard_json = ?, updated_at = ?
+        WHERE user_id = ? AND chat_id = ?
+      `)
+      .run(scorecardJson, now, userId, chatId).changes > 0;
+  if (updated) {
+    syncPatch(
+      'interview_sessions',
+      `user_id=eq.${encodeURIComponent(userId)}&chat_id=eq.${encodeURIComponent(chatId)}`,
+      { status: 'completed', scorecard_json: scorecardJson, updated_at: now }
+    );
+  }
+  return getInterviewSessionByChatId(userId, chatId);
 }

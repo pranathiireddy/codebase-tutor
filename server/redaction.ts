@@ -3,6 +3,7 @@ const SECRET_PATTERNS = [
   /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
   /\bgho_[A-Za-z0-9_]{20,}\b/g,
+  /\bsb_secret_[A-Za-z0-9_-]{16,}\b/g,
 ];
 
 export function redactSecrets(value: string): string {

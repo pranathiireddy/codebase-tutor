@@ -171,7 +171,10 @@ describe('GET /api/health', () => {
     const response = await request(app).get('/api/health');
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ status: 'ok', service: 'codebase-tutor' });
+    expect(response.body).toMatchObject({ status: 'ok', service: 'codebase-tutor' });
+    expect(typeof response.body.reposInRam).toBe('number');
+    expect(typeof response.body.workerRuns).toBe('number');
+    expect(response.headers['x-request-id']).toBeTruthy();
   });
 
   it('rejects API requests from unconfigured browser origins', async () => {
@@ -198,6 +201,7 @@ describe('GET /api/health', () => {
         email: 'loopback-origin@example.com',
         password: 'Loopback-Account-Password-27!',
         role: 'Student',
+        ageConfirmed: true,
       });
 
     expect(response.status).toBe(201);
@@ -236,6 +240,7 @@ describe('cookie authentication', () => {
       email: 'signup-test@example.com',
       password: 'Test-Account-Password-27!',
       role: 'Student',
+      ageConfirmed: true,
     });
 
     expect(response.status).toBe(201);
@@ -329,6 +334,7 @@ describe('cookie authentication', () => {
       name: 'Restart Student',
       email: 'restart-test@example.com',
       password: 'Restart-Account-Password-62!',
+      ageConfirmed: true,
     });
     expect(signup.status).toBe(201);
 
@@ -763,6 +769,7 @@ describe('GitHub OAuth sign-in and linking', () => {
       name: 'Link Start Student',
       email: 'link-start@example.com',
       password: 'Link-Start-Account-Password-27!',
+      ageConfirmed: true,
     });
     expect(signup.status).toBe(201);
 
@@ -919,6 +926,7 @@ describe('GitHub OAuth sign-in and linking', () => {
       name: 'Linking Student',
       email: 'github-link-current@example.com',
       password: 'Linking-Account-Password-27!',
+      ageConfirmed: true,
     });
     expect(signup.status).toBe(201);
     expect(database.linkOAuthAccount({
@@ -1249,6 +1257,24 @@ describe('reliability and parser safety fixes', () => {
       .get('/chat-owner/chat-repo/tar.gz/abc1234')
       .reply(200, gz);
 
+    // Analyzing a new repository requires a saved Gemini API key
+    const blockedAnalyze = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/chat-owner/chat-repo',
+    });
+    expect(blockedAnalyze.status).toBe(400);
+    expect(blockedAnalyze.body.error).toMatch(/gemini api key/i);
+
+    const saveKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .put('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', saveKeyCsrf)
+          .send({ value: 'AIzaTestAnalyzeKey123456', model: 'gemini-2.5-flash' })
+      ).status
+    ).toBe(200);
+
     const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
       url: 'https://github.com/chat-owner/chat-repo',
     });
@@ -1256,11 +1282,22 @@ describe('reliability and parser safety fixes', () => {
     const repoId = analyzeRes.body.repository.id as string;
 
     // Wait briefly for in-memory analysis to become ready
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       const check = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
       if (check.body.repository?.stage === 'ready') break;
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 50));
     }
+
+    // Remove the Gemini key before testing chat failure cleanup
+    const delKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .delete('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', delKeyCsrf)
+      ).status
+    ).toBe(200);
 
     const chatRes = await postWithCsrf(agent, '/api/chats', {
       repositoryId: repoId,
@@ -1283,5 +1320,515 @@ describe('reliability and parser safety fixes', () => {
     expect(clearedRes.body.cleared).toBeGreaterThanOrEqual(1);
     const afterClear = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
     expect(afterClear.status).toBe(404);
+  });
+
+  it('requires DELETE confirmation and removes the authenticated account on DELETE /api/auth/account', async () => {
+    const user = await insertTestUser('self-delete@example.com');
+    const unauthAgent = request.agent(app);
+    const unauthToken = await csrfToken(unauthAgent);
+    const unauthRes = await unauthAgent
+      .delete('/api/auth/account')
+      .set('Origin', origin)
+      .set('X-CSRF-Token', unauthToken)
+      .send({ confirm: 'DELETE' });
+    expect(unauthRes.status).toBe(401);
+
+    const agent = request.agent(app);
+    const loginRes = await postWithCsrf(agent, '/api/auth/login', {
+      email: user.email,
+      password: user.password,
+    });
+    expect(loginRes.status).toBe(200);
+
+    const badConfirmCsrf = await csrfToken(agent);
+    const badConfirmRes = await agent
+      .delete('/api/auth/account')
+      .set('Origin', origin)
+      .set('X-CSRF-Token', badConfirmCsrf)
+      .send({ confirm: 'nope' });
+    expect(badConfirmRes.status).toBe(400);
+    expect(database.findUserById(user.id)).toBeDefined();
+
+    const deleteCsrf = await csrfToken(agent);
+    const deleteRes = await agent
+      .delete('/api/auth/account')
+      .set('Origin', origin)
+      .set('X-CSRF-Token', deleteCsrf)
+      .send({ confirm: 'DELETE' });
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.body).toEqual({ ok: true });
+    expect(database.findUserById(user.id)).toBeUndefined();
+
+    const meAfter = await agent.get('/api/auth/me');
+    expect(meAfter.status).toBe(401);
+  });
+
+  it('serves indexed /trace, module drill-down diagrams, and ready-state SSE events for an analyzed repository', async () => {
+    const user = await insertTestUser('trace-sse@example.com');
+    const agent = request.agent(app);
+    const loginRes = await postWithCsrf(agent, '/api/auth/login', { email: user.email, password: user.password });
+    expect(loginRes.status).toBe(200);
+
+    const tarEntries = [
+      {
+        name: 'repo-cafebabe/src/index.ts',
+        content: 'import { greetStudent } from "./services/greeter";\nexport function main() { return greetStudent("ok"); }\n',
+      },
+      {
+        name: 'repo-cafebabe/src/services/greeter.ts',
+        content: 'export function greetStudent(name: string) { return `hi ${name}`; }\n',
+      },
+    ];
+    const tarChunks: Buffer[] = [];
+    for (const entry of tarEntries) {
+      const header = Buffer.alloc(512, 0);
+      header.write(entry.name, 0, 'utf8');
+      header.write(entry.content.length.toString(8).padStart(11, '0'), 124, 'ascii');
+      header.write('0', 156, 'ascii');
+      const body = Buffer.alloc(512, 0);
+      body.write(entry.content, 0, 'utf8');
+      tarChunks.push(header, body);
+    }
+    tarChunks.push(Buffer.alloc(1024, 0));
+    const zlib = await import('node:zlib');
+    const gz = zlib.gzipSync(Buffer.concat(tarChunks));
+    nock('https://api.github.com')
+      .get('/repos/trace-owner/trace-repo/installation')
+      .reply(404)
+      .get('/repos/trace-owner/trace-repo')
+      .reply(200, { description: 'Trace demo', default_branch: 'main', stargazers_count: 1, private: false, size: 1 })
+      .get('/repos/trace-owner/trace-repo/commits/main')
+      .reply(200, { sha: 'cafebabe' });
+    nock('https://codeload.github.com')
+      .get('/trace-owner/trace-repo/tar.gz/cafebabe')
+      .reply(200, gz);
+
+    const saveTraceKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .put('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', saveTraceKeyCsrf)
+          .send({ value: 'AIzaTestTraceKey123456', model: 'gemini-2.5-flash' })
+      ).status
+    ).toBe(200);
+
+    const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/trace-owner/trace-repo',
+    });
+    expect(analyzeRes.body.error).toBeUndefined();
+    expect(analyzeRes.status).toBe(200);
+    const repoId = analyzeRes.body.repository.id as string;
+
+    let ready = false;
+    for (let i = 0; i < 30; i += 1) {
+      const check = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
+      if (check.body.repository?.stage === 'ready') {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(ready).toBe(true);
+
+    const traceRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/trace`).query({ q: 'greetStudent' });
+    expect(traceRes.status).toBe(200);
+    expect(traceRes.body.match?.file_path).toBe('src/services/greeter.ts');
+
+    const archRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/diagrams/system_architecture`);
+    expect(archRes.status).toBe(200);
+    const moduleNode = (archRes.body.diagram?.nodes as Array<{ id: string }>).find((n) => n.id.startsWith('mod:'));
+    expect(moduleNode).toBeDefined();
+
+    const drillRes = await agent.get(
+      `/api/repositories/${encodeURIComponent(repoId)}/diagrams/system_architecture/modules/${encodeURIComponent(moduleNode!.id)}`
+    );
+    expect(drillRes.status).toBe(200);
+    expect(drillRes.body.diagram?.available).toBe(true);
+
+    const missingDrill = await agent.get(
+      `/api/repositories/${encodeURIComponent(repoId)}/diagrams/system_architecture/modules/mod:unknown`
+    );
+    expect(missingDrill.status).toBe(404);
+
+    const sseRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/events`);
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers['content-type']).toContain('text/event-stream');
+    expect(sseRes.text).toContain('"stage":"ready"');
+
+    // Remove the Gemini key before verifying interview 503 no-orphan behavior
+    const delTraceKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .delete('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', delTraceKeyCsrf)
+      ).status
+    ).toBe(200);
+
+    // Interview mode fails cleanly with 503 when Gemini key is unavailable and does not create orphan chats
+    const beforeChats = database.listChatsForRepository(user.id, repoId).length;
+    const interviewFailRes = await postWithCsrf(agent, '/api/interviews', {
+      repositoryId: repoId,
+      focus: 'architecture',
+      level: 'mid',
+      maxQuestions: 5,
+    });
+    expect(interviewFailRes.status).toBe(503);
+    expect(database.listChatsForRepository(user.id, repoId).length).toBe(beforeChats);
+
+    // Code Wiki TOC & 0-token static chapter retrieval
+    const wikiTocRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/wiki`);
+    expect(wikiTocRes.status).toBe(200);
+    expect(Array.isArray(wikiTocRes.body.chapters)).toBe(true);
+    expect(wikiTocRes.body.chapters.some((c: { id: string }) => c.id === 'overview')).toBe(true);
+
+    const wikiOverviewRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/wiki/overview`);
+    expect(wikiOverviewRes.status).toBe(200);
+    expect(wikiOverviewRes.body.page?.generatedBy).toBe('static');
+    expect(wikiOverviewRes.body.page?.markdown).toContain('Architecture Overview');
+
+    const wikiMissingRes = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/wiki/does-not-exist`);
+    expect(wikiMissingRes.status).toBe(404);
+  });
+
+  it('enforces the 1-free-custom-repository limit per user while allowing re-analysis of the same repo', async () => {
+    const user = await insertTestUser('free-limit@example.com');
+    const agent = request.agent(app);
+    const loginRes = await postWithCsrf(agent, '/api/auth/login', { email: user.email, password: user.password });
+    expect(loginRes.status).toBe(200);
+
+    const initialRepos = await agent.get('/api/repositories');
+    expect(initialRepos.status).toBe(200);
+    expect(initialRepos.body.repoLimit).toEqual({ used: 0, limit: 1, reached: false });
+
+    const saveKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .put('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', saveKeyCsrf)
+          .send({ value: 'AIzaTestLimitKey123456', model: 'gemini-2.5-flash' })
+      ).status
+    ).toBe(200);
+
+    const header = Buffer.alloc(512, 0);
+    const content = 'export const ok = true;\n';
+    header.write('repo-one/index.ts', 0, 'utf8');
+    header.write(content.length.toString(8).padStart(11, '0'), 124, 'ascii');
+    header.write('0', 156, 'ascii');
+    const body = Buffer.alloc(512, 0);
+    body.write(content, 0, 'utf8');
+    const zlib = await import('node:zlib');
+    const gz = zlib.gzipSync(Buffer.concat([header, body, Buffer.alloc(1024, 0)]));
+    nock('https://api.github.com')
+      .get('/repos/limit-owner/repo-one/installation')
+      .times(2)
+      .reply(404)
+      .get('/repos/limit-owner/repo-one')
+      .times(2)
+      .reply(200, { description: 'Repo One', default_branch: 'main', stargazers_count: 1, private: false, size: 1 })
+      .get('/repos/limit-owner/repo-one/commits/main')
+      .times(2)
+      .reply(200, { sha: '1111aaa' });
+    nock('https://codeload.github.com')
+      .get('/limit-owner/repo-one/tar.gz/1111aaa')
+      .times(2)
+      .reply(200, gz);
+
+    const firstRes = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/limit-owner/repo-one',
+    });
+    expect(firstRes.status).toBe(200);
+    const repoOneId = firstRes.body.repository.id as string;
+
+    let ready = false;
+    for (let i = 0; i < 40; i += 1) {
+      const check = await agent.get(`/api/repositories/${encodeURIComponent(repoOneId)}/analysis`);
+      if (check.body.repository?.stage === 'ready') {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(ready).toBe(true);
+
+    const afterFirstRepos = await agent.get('/api/repositories');
+    expect(afterFirstRepos.body.repoLimit).toEqual({ used: 1, limit: 1, reached: true });
+
+    // A second distinct custom repository is rejected with 403
+    const secondBlocked = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/limit-owner/repo-two',
+    });
+    expect(secondBlocked.status).toBe(403);
+    expect(secondBlocked.body.code).toBe('FREE_REPO_LIMIT_REACHED');
+
+    // Clearing repository cache must not bypass the 1-free-repo limit for a different repo
+    const clearRes = await postWithCsrf(agent, '/api/cache/clear', {});
+    expect(clearRes.status).toBe(200);
+    const secondAfterClear = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/limit-owner/repo-two',
+    });
+    expect(secondAfterClear.status).toBe(403);
+    expect(secondAfterClear.body.code).toBe('FREE_REPO_LIMIT_REACHED');
+
+    // Re-analyzing the user's already-owned repository remains allowed
+    const reanalyzeSame = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/limit-owner/repo-one',
+      forceRefresh: true,
+    });
+    expect(reanalyzeSame.status).toBe(200);
+  });
+
+  it('requires user Gemini key for stateless interview Q&A and stores zero chat rows', async () => {
+    const user = await insertTestUser('interview-qa@example.com');
+    const agent = request.agent(app);
+    const loginRes = await postWithCsrf(agent, '/api/auth/login', { email: user.email, password: user.password });
+    expect(loginRes.status).toBe(200);
+
+    const header = Buffer.alloc(512, 0);
+    const content = 'export function bootServer() { return "ready"; }\n';
+    header.write('qa-repo/src/server.ts', 0, 'utf8');
+    header.write(content.length.toString(8).padStart(11, '0'), 124, 'ascii');
+    header.write('0', 156, 'ascii');
+    const body = Buffer.alloc(512, 0);
+    body.write(content, 0, 'utf8');
+    const zlib = await import('node:zlib');
+    const gz = zlib.gzipSync(Buffer.concat([header, body, Buffer.alloc(1024, 0)]));
+
+    nock('https://api.github.com')
+      .get('/repos/qa-owner/qa-repo/installation')
+      .reply(404)
+      .get('/repos/qa-owner/qa-repo')
+      .reply(200, { description: 'QA Demo', default_branch: 'main', stargazers_count: 1, private: false, size: 1 })
+      .get('/repos/qa-owner/qa-repo/commits/main')
+      .reply(200, { sha: 'qa12345' });
+    nock('https://codeload.github.com')
+      .get('/qa-owner/qa-repo/tar.gz/qa12345')
+      .reply(200, gz);
+
+    const saveKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .put('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', saveKeyCsrf)
+          .send({ value: 'AIzaTestInterviewQAKey1234', model: 'gemini-2.5-flash' })
+      ).status
+    ).toBe(200);
+
+    const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
+      url: 'https://github.com/qa-owner/qa-repo',
+    });
+    expect(analyzeRes.status).toBe(200);
+    const repoId = analyzeRes.body.repository.id as string;
+
+    let ready = false;
+    for (let i = 0; i < 40; i += 1) {
+      const check = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/analysis`);
+      if (check.body.repository?.stage === 'ready') {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(ready).toBe(true);
+
+    // Mock Gemini fetch response and confirm stateless answer creates zero DB chat rows
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (rawUrl.includes('generativelanguage.googleapis.com')) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: 'model',
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          answerMarkdown: 'The entry point is `src/server.ts` via `bootServer()`.',
+                          confidenceSummary: 'grounded',
+                        }),
+                      },
+                    ],
+                  },
+                  finishReason: 'STOP',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return originalFetch(input, init);
+      })
+    );
+
+    try {
+      const qaRes = await postWithCsrf(
+        agent,
+        `/api/repositories/${encodeURIComponent(repoId)}/interview-qa/answer`,
+        { question: 'What is the entry point, and what happens on startup?', context: {} }
+      );
+      expect(qaRes.status).toBe(200);
+      expect(qaRes.body.answer).toContain('bootServer');
+      expect(database.listChatsForRepository(user.id, repoId)).toHaveLength(0);
+
+      // Starting a mock interview stores it in mock-test history separately from Tutor Chat history
+      const mockStart = await postWithCsrf(agent, '/api/interviews', {
+        repositoryId: repoId,
+        focus: 'auth_and_security',
+        level: 'mid',
+        maxQuestions: 3,
+      });
+      expect(mockStart.status).toBe(201);
+      expect(mockStart.body.session.focus).toBe('auth_and_security');
+      const mockHistory = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/interviews`);
+      expect(mockHistory.status).toBe(200);
+      expect(mockHistory.body.sessions).toHaveLength(1);
+      expect(mockHistory.body.sessions[0].chatId).toBe(mockStart.body.session.chatId);
+
+      // Ending and grading with 0 user answers returns a deterministic 0/10 scorecard without calling Gemini
+      const zeroGrade = await postWithCsrf(
+        agent,
+        `/api/interviews/${encodeURIComponent(mockStart.body.session.chatId)}/grade`,
+        {}
+      );
+      expect(zeroGrade.status).toBe(200);
+      expect(zeroGrade.body.modelUsed).toBe('none');
+      expect(zeroGrade.body.scorecard.overallScore).toBe(0);
+      expect(zeroGrade.body.scorecard.strengths).toEqual([]);
+      expect(zeroGrade.body.scorecard.criteria.every((c: { score: number }) => c.score === 0)).toBe(true);
+
+      const tutorChats = await agent.get(`/api/repositories/${encodeURIComponent(repoId)}/chats`);
+      expect(tutorChats.status).toBe(200);
+      expect(tutorChats.body.chats).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Deleting user's Gemini key blocks further interview Q&A generation with 503
+    const delKeyCsrf = await csrfToken(agent);
+    expect(
+      (
+        await agent
+          .delete('/api/settings/keys/gemini')
+          .set('Origin', origin)
+          .set('X-CSRF-Token', delKeyCsrf)
+      ).status
+    ).toBe(200);
+
+    const blockedQa = await postWithCsrf(
+      agent,
+      `/api/repositories/${encodeURIComponent(repoId)}/interview-qa/answer`,
+      { question: 'Explain the folder structure.', context: {} }
+    );
+    expect(blockedQa.status).toBe(503);
+    expect(blockedQa.body.code).toBe('GEMINI_KEY_REQUIRED');
+  });
+
+  it('rejects script tags in signup name, requires 13+ age confirmation, and disallows self-assigned admin role', async () => {
+    const agent = request.agent(app);
+    const underageSignup = await postWithCsrf(agent, '/api/auth/signup', {
+      name: 'Young User',
+      email: 'underage@example.com',
+      password: 'Valid-Password-1234!',
+      role: 'Student',
+    });
+    expect(underageSignup.status).toBe(400);
+
+    const scriptSignup = await postWithCsrf(agent, '/api/auth/signup', {
+      name: '<script>alert(1)</script>',
+      email: 'xss-name@example.com',
+      password: 'Valid-Password-1234!',
+      role: 'Student',
+      ageConfirmed: true,
+    });
+    expect(scriptSignup.status).toBe(400);
+
+    const adminSignup = await postWithCsrf(agent, '/api/auth/signup', {
+      name: 'Sneaky User',
+      email: 'admin-attempt@example.com',
+      password: 'Valid-Password-1234!',
+      role: 'admin',
+      ageConfirmed: true,
+    });
+    expect(adminSignup.status).toBe(400);
+  });
+
+  it('hydrates users, preferences, and chats from Supabase PostgREST on cold start', async () => {
+    const now = Date.now();
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.startsWith('https://mock-supabase.invalid/rest/v1/')) {
+          const table = url.split('/rest/v1/')[1].split('?')[0];
+          const mockRows: Record<string, unknown[]> = {
+            users: [
+              {
+                id: 'supa-user-1',
+                email: 'hydrated@example.com',
+                name: 'Hydrated User',
+                role: 'Student',
+                email_verified_at: null,
+                password_hash: 'hash',
+                created_at: now,
+                updated_at: now,
+                failed_logins: 0,
+                locked_until: null,
+                deleted_at: null,
+              },
+            ],
+            user_preferences: [
+              {
+                user_id: 'supa-user-1',
+                editor_font_size: 15,
+                default_diagram_type: 'data_flow',
+                show_minimap: 0,
+                chat_retention_days: 30,
+                updated_at: now,
+              },
+            ],
+            chats: [
+              {
+                id: 'supa-chat-1',
+                user_id: 'supa-user-1',
+                repository_id: 'dietrichgebert__ponytail',
+                title: 'Restored Chat',
+                created_at: now,
+                updated_at: now,
+              },
+            ],
+          };
+          return new Response(JSON.stringify(mockRows[table] ?? []), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return originalFetch(input, init);
+      })
+    );
+
+    try {
+      await database.hydrateDatabaseFromSupabase({
+        supabaseUrl: 'https://mock-supabase.invalid',
+        serviceRoleKey: 'mock-service-role-key',
+      });
+      const restoredUser = database.findUserByEmail('hydrated@example.com');
+      expect(restoredUser?.id).toBe('supa-user-1');
+      expect(database.getUserPreferences('supa-user-1').editorFontSize).toBe(15);
+      expect(database.getChat('supa-user-1', 'supa-chat-1')?.title).toBe('Restored Chat');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

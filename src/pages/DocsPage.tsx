@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeft,
   ArrowRight,
   Code2,
   ExternalLink,
@@ -165,8 +166,15 @@ export function DocsPage() {
   return (
     <div className="min-h-screen bg-[#0B0D10] text-[#E6E9EF]">
       <TopNav />
-      <main className="mx-auto max-w-6xl px-6 py-14 space-y-10">
-        <header className="space-y-2 border-b border-[#232832] pb-6">
+      <main className="mx-auto max-w-6xl px-6 py-10 space-y-10">
+        <header className="space-y-3 border-b border-[#232832] pb-6">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#232832] bg-[#141820] px-3 py-1 text-xs font-medium text-[#D1D5DB] hover:border-sky-500/50 hover:text-[#F3F4F6] transition-colors"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 text-sky-400" />
+            <span>Back to main</span>
+          </Link>
           <h1 className="text-2xl font-bold text-[#F9FAFB]">Plupus Documentation</h1>
           <p className="text-sm text-[#9CA3AF]">
             How Plupus analyzes unfamiliar repositories, builds a unified knowledge graph, and grounds every explanation in verifiable source code.

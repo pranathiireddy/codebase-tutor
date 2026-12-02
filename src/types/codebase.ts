@@ -198,6 +198,7 @@ export interface DiagramVisualEdge {
   confidence: ConfidenceLevel;
   evidence?: EvidenceRef;
   explanation?: string;
+  waypoints?: Array<{ x: number; y: number }>;
 }
 
 export interface SequenceStep {
@@ -366,4 +367,94 @@ export interface UserProfile {
   name: string;
   email: string;
   role: string;
+}
+
+export const MOCK_INTERVIEW_FOCUS_OPTIONS = [
+  { value: 'mixed', label: 'Mixed (All Topics)' },
+  { value: 'orientation', label: 'Orientation' },
+  { value: 'functions_and_classes', label: 'Functions and classes' },
+  { value: 'request_and_data_flow', label: 'Request and data flow' },
+  { value: 'database_and_data', label: 'Database and data' },
+  { value: 'auth_and_security', label: 'Authentication and security' },
+  { value: 'error_handling_and_logging', label: 'Error handling and logging' },
+  { value: 'config_and_environment', label: 'Configuration and environment' },
+  { value: 'dependencies_and_libraries', label: 'Dependencies and libraries' },
+  { value: 'performance', label: 'Performance' },
+  { value: 'concurrency_and_async', label: 'Concurrency and async' },
+  { value: 'testing', label: 'Testing' },
+  { value: 'debugging', label: 'Debugging' },
+  { value: 'refactoring_and_quality', label: 'Refactoring and code quality' },
+  { value: 'adding_features', label: 'Adding features' },
+  { value: 'architecture_and_design', label: 'Architecture and design' },
+  { value: 'diagrams', label: 'Diagrams' },
+  { value: 'deployment_and_operations', label: 'Deployment and operations' },
+  { value: 'learning_mode', label: 'Learning mode' },
+  { value: 'interview_bridge', label: 'Interview bridge' },
+] as const;
+
+export type InterviewFocus =
+  | (typeof MOCK_INTERVIEW_FOCUS_OPTIONS)[number]['value']
+  | 'architecture'
+  | 'scaling'
+  | 'walkthrough';
+
+export function formatInterviewFocusLabel(focus: string): string {
+  const found = MOCK_INTERVIEW_FOCUS_OPTIONS.find((opt) => opt.value === focus);
+  if (found) return found.label;
+  return focus.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export type InterviewLevel = 'junior' | 'mid' | 'senior';
+
+export interface InterviewCriterionScore {
+  name: string;
+  score: number;
+  feedback: string;
+}
+
+export interface InterviewScorecard {
+  overallScore: number;
+  summary: string;
+  criteria: InterviewCriterionScore[];
+  strengths: string[];
+  gaps: string[];
+  citations: ChatCitation[];
+}
+
+export interface InterviewSessionRecord {
+  id: string;
+  chatId: string;
+  repositoryId: string;
+  focus: InterviewFocus;
+  level: InterviewLevel;
+  maxQuestions: number;
+  questionsAsked: number;
+  status: 'active' | 'completed';
+  focusFiles: string[];
+  scorecard?: InterviewScorecard;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type WikiChapterKind = 'overview' | 'entrypoints' | 'dataflow' | 'module';
+
+export interface WikiChapterSummary {
+  id: string;
+  title: string;
+  subtitle: string;
+  kind: WikiChapterKind;
+  filePaths: string[];
+  aiCached: boolean;
+}
+
+export interface WikiChapterPage {
+  id: string;
+  title: string;
+  subtitle: string;
+  markdown: string;
+  mermaidCode?: string;
+  citations: ChatCitation[];
+  generatedBy: 'static' | 'gemini';
+  modelUsed?: string;
+  generatedAt: string;
 }

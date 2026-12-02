@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import {
   downloadAndExtractGitHubRepo,
   fetchGitHubRepoMetadata,
   parseGitHubUrl,
 } from './github.ts';
-import { analyzeRepositoryFiles, type AnalysisResult } from './analyzer.ts';
-import { buildKnowledgeGraph } from './graph.ts';
-import { buildSequenceDiagram, generateAllDiagrams, generateWalkthrough } from './diagrams.ts';
+import { config } from './config.ts';
+import type { AnalysisResult } from './analyzer.ts';
+import { runAnalysisPipelineInWorker } from './analysisWorker.ts';
 import { getPublicRepositoryOwner, setPublicRepositoryOwner } from './db/index.ts';
 import type {
   AnalysisStage,
@@ -29,12 +30,76 @@ export interface AnalyzedRepoData {
 }
 
 const CACHE_DIR = path.resolve(process.cwd(), '.codebase-tutor-cache');
+const MAX_REPOS_IN_RAM = config.maxReposInRam;
 const repoStore = new Map<string, AnalyzedRepoData>();
 const recordStore = new Map<string, RepositoryRecord>();
 const ownerByRepositoryId = new Map<string, string | undefined>();
 const inFlightJobs = new Map<string, Promise<RepositoryRecord>>();
 const privateLastAccessedAt = new Map<string, number>();
+const repoEventListeners = new Map<string, Set<(record: RepositoryRecord) => void>>();
 let privateEvictionTimer: ReturnType<typeof setInterval> | undefined;
+let workerRuns = 0;
+let workerFallbacks = 0;
+
+function setRepoInRam(id: string, data: AnalyzedRepoData): void {
+  repoStore.delete(id);
+  repoStore.set(id, data);
+  while (repoStore.size > MAX_REPOS_IN_RAM) {
+    let evicted = false;
+    for (const candidateId of repoStore.keys()) {
+      if (candidateId === PONYTAIL_REPO_ID || inFlightJobs.has(candidateId)) continue;
+      repoStore.delete(candidateId);
+      evicted = true;
+      break;
+    }
+    if (!evicted) break;
+  }
+}
+
+function emitRepoUpdate(id: string): void {
+  const record = recordStore.get(id);
+  const listeners = repoEventListeners.get(id);
+  if (!record || !listeners) return;
+  for (const listener of listeners) {
+    try {
+      listener(record);
+    } catch {
+      // ignore closed listener errors
+    }
+  }
+}
+
+export function subscribeRepositoryEvents(
+  id: string,
+  listener: (record: RepositoryRecord) => void
+): () => void {
+  let set = repoEventListeners.get(id);
+  if (!set) {
+    set = new Set();
+    repoEventListeners.set(id, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = repoEventListeners.get(id);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) repoEventListeners.delete(id);
+  };
+}
+
+export function getRepoStoreStats() {
+  let sseSubscribers = 0;
+  for (const set of repoEventListeners.values()) sseSubscribers += set.size;
+  return {
+    reposInRam: repoStore.size,
+    maxReposInRam: MAX_REPOS_IN_RAM,
+    knownRecords: recordStore.size,
+    inFlightJobs: inFlightJobs.size,
+    sseSubscribers,
+    workerRuns,
+    workerFallbacks,
+  };
+}
 
 function ensureCacheDir(): void {
   if (!fs.existsSync(CACHE_DIR)) {
@@ -48,32 +113,166 @@ function makeRepoId(owner: string, name: string, userId?: string): string {
   return userId ? `${userId}__${repositoryPart}` : repositoryPart;
 }
 
-function getCacheFilePath(repoId: string, commitSha: string): string {
+function getCacheObjectKey(repoId: string, commitSha: string): string {
   const safeId = repoId.replace(/[^a-z0-9_.-]/gi, '_');
   const safeSha = commitSha.replace(/[^a-z0-9_.-]/gi, '_');
-  return path.resolve(CACHE_DIR, `${safeId}__${safeSha}.json`);
+  return `${safeId}__${safeSha}.json.gz`;
+}
+
+function getCacheFilePath(repoId: string, commitSha: string, compressed = true): string {
+  const safeId = repoId.replace(/[^a-z0-9_.-]/gi, '_');
+  const safeSha = commitSha.replace(/[^a-z0-9_.-]/gi, '_');
+  return path.resolve(CACHE_DIR, `${safeId}__${safeSha}${compressed ? '.json.gz' : '.json'}`);
+}
+
+function parseSnapshotBuffer(buf: Buffer, compressed: boolean): AnalyzedRepoData {
+  const raw = compressed ? zlib.gunzipSync(buf).toString('utf8') : buf.toString('utf8');
+  const parsed = JSON.parse(raw) as AnalyzedRepoData;
+  parsed.record.fromCache = true;
+  return parsed;
 }
 
 function loadFromDiskCache(repoId: string, commitSha: string): AnalyzedRepoData | null {
   try {
-    const filePath = getCacheFilePath(repoId, commitSha);
-    if (!filePath.startsWith(CACHE_DIR + path.sep)) return null;
-    if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw) as AnalyzedRepoData;
-    parsed.record.fromCache = true;
+    const gzPath = getCacheFilePath(repoId, commitSha, true);
+    if (gzPath.startsWith(CACHE_DIR + path.sep) && fs.existsSync(gzPath)) {
+      return parseSnapshotBuffer(fs.readFileSync(gzPath), true);
+    }
+    const jsonPath = getCacheFilePath(repoId, commitSha, false);
+    if (jsonPath.startsWith(CACHE_DIR + path.sep) && fs.existsSync(jsonPath)) {
+      return parseSnapshotBuffer(fs.readFileSync(jsonPath), false);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function supabaseStorageAuthHeaders(): Record<string, string> {
+  const key = config.supabaseServiceRoleKey!;
+  if (key.startsWith('sb_secret_')) {
+    return { apikey: key };
+  }
+  return {
+    Authorization: `Bearer ${key}`,
+    apikey: key,
+  };
+}
+
+async function uploadSnapshotToSupabase(objectKey: string, gzBuffer: Buffer): Promise<void> {
+  if (!config.supabaseStorageConfigured || !config.supabaseUrl || !config.supabaseServiceRoleKey) return;
+  try {
+    const url = `${config.supabaseUrl}/storage/v1/object/${encodeURIComponent(config.supabaseStorageBucket)}/${encodeURIComponent(objectKey)}`;
+    await fetch(url, {
+      method: 'POST',
+      headers: {
+        ...supabaseStorageAuthHeaders(),
+        'Content-Type': 'application/gzip',
+        'x-upsert': 'true',
+      },
+      body: new Uint8Array(gzBuffer),
+    });
+  } catch {
+    // Non-fatal remote cache upload failure
+  }
+}
+
+async function downloadSnapshotFromSupabase(repoId: string, commitSha: string): Promise<AnalyzedRepoData | null> {
+  if (!config.supabaseStorageConfigured || !config.supabaseUrl || !config.supabaseServiceRoleKey) return null;
+  try {
+    const objectKey = getCacheObjectKey(repoId, commitSha);
+    const url = `${config.supabaseUrl}/storage/v1/object/${encodeURIComponent(config.supabaseStorageBucket)}/${encodeURIComponent(objectKey)}`;
+    const res = await fetch(url, {
+      headers: supabaseStorageAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    const gzBuffer = Buffer.from(await res.arrayBuffer());
+    const parsed = parseSnapshotBuffer(gzBuffer, true);
+    // Warm local disk cache so subsequent RAM evictions load locally
+    ensureCacheDir();
+    const gzPath = getCacheFilePath(repoId, commitSha, true);
+    if (gzPath.startsWith(CACHE_DIR + path.sep)) {
+      fs.writeFileSync(gzPath, gzBuffer);
+    }
     return parsed;
   } catch {
     return null;
   }
 }
 
+async function listSupabaseSnapshotObjects(prefix = ''): Promise<string[]> {
+  if (
+    config.nodeEnv === 'test' ||
+    !config.supabaseStorageConfigured ||
+    !config.supabaseUrl ||
+    !config.supabaseServiceRoleKey
+  ) {
+    return [];
+  }
+  try {
+    const url = `${config.supabaseUrl}/storage/v1/object/list/${encodeURIComponent(config.supabaseStorageBucket)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        ...supabaseStorageAuthHeaders(),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prefix, limit: 200, offset: 0 }),
+    });
+    if (!res.ok) return [];
+    const items = (await res.json()) as Array<{ name?: unknown }>;
+    return items
+      .map((item) => (typeof item.name === 'string' ? item.name : ''))
+      .filter((name) => name.endsWith('.json.gz') && !name.includes('/') && !name.includes('\\'));
+  } catch {
+    return [];
+  }
+}
+
+async function deleteUserSnapshotsFromSupabase(userId: string): Promise<void> {
+  const safePrefix = `${userId.replace(/[^a-z0-9_.-]/gi, '_')}__`;
+  const names = await listSupabaseSnapshotObjects(safePrefix);
+  if (names.length === 0 || !config.supabaseUrl || !config.supabaseServiceRoleKey) return;
+  await Promise.allSettled(
+    names.map((name) =>
+      fetch(
+        `${config.supabaseUrl}/storage/v1/object/${encodeURIComponent(config.supabaseStorageBucket)}/${encodeURIComponent(name)}`,
+        {
+          method: 'DELETE',
+          headers: supabaseStorageAuthHeaders(),
+        }
+      )
+    )
+  );
+}
+
+export async function restoreSnapshotsFromSupabase(): Promise<void> {
+  const names = await listSupabaseSnapshotObjects('');
+  if (names.length === 0 || !config.supabaseUrl || !config.supabaseServiceRoleKey) return;
+  ensureCacheDir();
+  await Promise.allSettled(
+    names.map(async (name) => {
+      const targetPath = path.resolve(CACHE_DIR, name);
+      if (!targetPath.startsWith(CACHE_DIR + path.sep) || fs.existsSync(targetPath)) return;
+      const url = `${config.supabaseUrl}/storage/v1/object/${encodeURIComponent(config.supabaseStorageBucket)}/${encodeURIComponent(name)}`;
+      const res = await fetch(url, {
+        headers: supabaseStorageAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(targetPath, buf);
+    })
+  );
+}
+
 function saveToDiskCache(data: AnalyzedRepoData): void {
   try {
     ensureCacheDir();
-    const filePath = getCacheFilePath(data.record.id, data.record.commitSha);
-    if (!filePath.startsWith(CACHE_DIR + path.sep)) return;
-    fs.writeFileSync(filePath, JSON.stringify(data), 'utf8');
+    const gzPath = getCacheFilePath(data.record.id, data.record.commitSha, true);
+    if (!gzPath.startsWith(CACHE_DIR + path.sep)) return;
+    const gzBuffer = zlib.gzipSync(Buffer.from(JSON.stringify(data), 'utf8'));
+    fs.writeFileSync(gzPath, gzBuffer);
+    void uploadSnapshotToSupabase(getCacheObjectKey(data.record.id, data.record.commitSha), gzBuffer);
   } catch {
     // Non-fatal cache write failure
   }
@@ -89,6 +288,7 @@ function updateStage(id: string, stage: AnalysisStage, progress: number, stageMe
     progress,
     stageMessage,
   });
+  emitRepoUpdate(id);
 }
 
 export async function startRepositoryAnalysis(
@@ -153,14 +353,24 @@ export async function startRepositoryAnalysis(
         const memExisting = repoStore.get(id);
         if (memExisting && memExisting.record.commitSha === meta.commitSha && memExisting.record.stage === 'ready') {
           const cachedRec = { ...memExisting.record, fromCache: true };
+          setRepoInRam(id, memExisting);
           recordStore.set(id, cachedRec);
+          emitRepoUpdate(id);
           return cachedRec;
         }
         const diskCached = loadFromDiskCache(id, meta.commitSha);
         if (diskCached) {
-          repoStore.set(id, diskCached);
+          setRepoInRam(id, diskCached);
           recordStore.set(id, diskCached.record);
+          emitRepoUpdate(id);
           return diskCached.record;
+        }
+        const remoteCached = await downloadSnapshotFromSupabase(id, meta.commitSha);
+        if (remoteCached) {
+          setRepoInRam(id, remoteCached);
+          recordStore.set(id, remoteCached.record);
+          emitRepoUpdate(id);
+          return remoteCached.record;
         }
       }
 
@@ -169,27 +379,21 @@ export async function startRepositoryAnalysis(
       if (!isCurrentJob()) return recordStore.get(id)!;
 
       updateStage(id, 'detecting_stack', 54, `Detecting languages and frameworks across ${files.length} files...`);
-      await new Promise((r) => setTimeout(r, 40));
-      if (!isCurrentJob()) return recordStore.get(id)!;
-
-      updateStage(id, 'detecting_entrypoints', 66, 'Identifying entry points and extracting functions & classes...');
-      const analysis = analyzeRepositoryFiles(files, meta.name, meta.description, truncatedByLimit);
-
-      updateStage(id, 'extracting_symbols', 78, `Indexed ${analysis.symbols.length} functions, classes, and routes...`);
-      await new Promise((r) => setTimeout(r, 30));
-      if (!isCurrentJob()) return recordStore.get(id)!;
-
-      updateStage(id, 'building_graph', 88, 'Building unified repository knowledge graph...');
-      const { graph, majorModules, importantFolders, fileToModuleId } = buildKnowledgeGraph(
+      updateStage(id, 'extracting_symbols', 72, 'Running AST, knowledge graph, and ELK layout pipeline in background worker...');
+      const { result: pipeline, usedWorker } = await runAnalysisPipelineInWorker({
         id,
-        meta.fullName,
-        meta.commitSha,
-        analysis
-      );
-
-      updateStage(id, 'generating_diagrams', 95, 'Generating architecture, flow, sequence, CI/CD, and class diagrams...');
-      const diagrams = generateAllDiagrams(id, analysis, graph, majorModules, fileToModuleId);
-      const walkthrough = generateWalkthrough(analysis, diagrams);
+        fullName: meta.fullName,
+        repoName: meta.name,
+        description: meta.description,
+        commitSha: meta.commitSha,
+        truncatedByLimit,
+        files,
+      });
+      if (usedWorker) workerRuns += 1;
+      else workerFallbacks += 1;
+      if (!isCurrentJob()) return recordStore.get(id)!;
+      const { analysis, graph, majorModules, importantFolders, diagrams, walkthrough } = pipeline;
+      updateStage(id, 'generating_diagrams', 96, 'Finalizing architecture, flow, sequence, CI/CD, and class diagrams...');
 
       const finalRecord: RepositoryRecord = {
         id,
@@ -234,9 +438,10 @@ export async function startRepositoryAnalysis(
       };
 
       if (!isCurrentJob()) return recordStore.get(id)!;
-      repoStore.set(id, fullData);
+      setRepoInRam(id, fullData);
       recordStore.set(id, finalRecord);
       ownerByRepositoryId.set(id, fullData.ownerUserId);
+      emitRepoUpdate(id);
       if (!meta.isPrivate) {
         if (options?.userId) setPublicRepositoryOwner(id, options.userId);
         saveToDiskCache(fullData);
@@ -279,9 +484,20 @@ export function getRepositoryRecord(id: string, userId?: string): RepositoryReco
 }
 
 export function getAnalyzedRepo(id: string, userId?: string): AnalyzedRepoData | undefined {
-  const data = repoStore.get(id);
-  if (!data) return undefined;
-  if (!data.record.isFeaturedDemo && (!userId || data.ownerUserId !== userId)) return undefined;
+  let data = repoStore.get(id);
+  if (!data) {
+    const rec = recordStore.get(id);
+    if (!rec || rec.stage !== 'ready' || !rec.commitSha) return undefined;
+    const ownerUserId = ownerByRepositoryId.get(id);
+    if (!rec.isFeaturedDemo && (!userId || ownerUserId !== userId)) return undefined;
+    const diskCached = loadFromDiskCache(id, rec.commitSha);
+    if (!diskCached) return undefined;
+    data = diskCached;
+    setRepoInRam(id, data);
+  } else {
+    if (!data.record.isFeaturedDemo && (!userId || data.ownerUserId !== userId)) return undefined;
+    setRepoInRam(id, data);
+  }
   if (privateLastAccessedAt.has(id)) privateLastAccessedAt.set(id, Date.now());
   return data;
 }
@@ -298,7 +514,7 @@ export function clearRepositoryCache(userId: string): number {
   if (fs.existsSync(CACHE_DIR)) {
     let diskCleared = 0;
     for (const file of fs.readdirSync(CACHE_DIR)) {
-      if (file.endsWith('.json')) {
+      if (file.endsWith('.json') || file.endsWith('.json.gz')) {
         const filePath = path.join(CACHE_DIR, file);
         try {
           if (file.startsWith(`${userId}__`)) {
@@ -306,7 +522,7 @@ export function clearRepositoryCache(userId: string): number {
             diskCleared++;
             continue;
           }
-          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as AnalyzedRepoData;
+          const parsed = parseSnapshotBuffer(fs.readFileSync(filePath), file.endsWith('.json.gz'));
           if (parsed.ownerUserId === userId) {
             fs.unlinkSync(filePath);
             diskCleared++;
@@ -318,18 +534,21 @@ export function clearRepositoryCache(userId: string): number {
     }
     cleared = Math.max(cleared, diskCleared);
   }
+  void deleteUserSnapshotsFromSupabase(userId);
   return cleared;
 }
 
 export function initializeFeaturedDemo(): void {
-  // Restore only the public demo and snapshots with a persisted owner association.
+  // Register cached snapshot metadata lazily without bloating RAM or rewriting disk blobs on startup.
   try {
     if (fs.existsSync(CACHE_DIR)) {
       for (const file of fs.readdirSync(CACHE_DIR)) {
-        if (!file.endsWith('.json')) continue;
+        if (!file.endsWith('.json') && !file.endsWith('.json.gz')) continue;
         try {
-          const raw = fs.readFileSync(path.join(CACHE_DIR, file), 'utf8');
-          const parsed = JSON.parse(raw) as AnalyzedRepoData;
+          const parsed = parseSnapshotBuffer(
+            fs.readFileSync(path.join(CACHE_DIR, file)),
+            file.endsWith('.json.gz')
+          );
           const isFeaturedDemo = parsed?.record?.id === PONYTAIL_REPO_ID && parsed.record.isFeaturedDemo;
           const ownerUserId = parsed?.ownerUserId;
           const hasPersistedOwner =
@@ -337,11 +556,11 @@ export function initializeFeaturedDemo(): void {
             getPublicRepositoryOwner(parsed.record.id) === ownerUserId;
           if (parsed?.record?.id && parsed.record.stage === 'ready' && (isFeaturedDemo || hasPersistedOwner)) {
             parsed.record.fromCache = true;
-            parsed.diagrams.sequence = buildSequenceDiagram(parsed.record.id, parsed.analysis, parsed.graph);
-            repoStore.set(parsed.record.id, parsed);
             recordStore.set(parsed.record.id, parsed.record);
             ownerByRepositoryId.set(parsed.record.id, ownerUserId);
-            saveToDiskCache(parsed);
+            if (isFeaturedDemo) {
+              setRepoInRam(parsed.record.id, parsed);
+            }
           }
         } catch {
           // ignore corrupted cache entry

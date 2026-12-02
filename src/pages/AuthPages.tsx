@@ -1,13 +1,59 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { TopNav } from '../components/TopNav';
+import { ThemedSelect } from '../components/ThemedSelect';
 import { useApp } from '../context/AppContext';
 import { apiFetch, safeJson } from '../utils/api';
 import type { UserProfile } from '../types/codebase';
 
-function OAuthSignInOptions({ redirectAfter }: { redirectAfter: '/login' | '/signup' }) {
+function resolvePostAuthDestination(state: unknown): string {
+  const from = (state as { from?: unknown } | null)?.from;
+  if (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && from !== '/login' && from !== '/signup') {
+    return from;
+  }
+  return '/';
+}
+
+function GoogleIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0">
+      <path
+        fill="#4285F4"
+        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+      />
+    </svg>
+  );
+}
+
+function GitHubIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4 shrink-0">
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
+      />
+    </svg>
+  );
+}
+
+function OAuthSignInOptions({ redirectAfter }: { redirectAfter: string }) {
   const [githubEnabled, setGithubEnabled] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [startingProvider, setStartingProvider] = useState<'google' | 'github' | null>(null);
+  const [oauthStartError, setOauthStartError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -31,24 +77,53 @@ function OAuthSignInOptions({ redirectAfter }: { redirectAfter: '/login' | '/sig
     };
   }, []);
 
+  const beginOAuth = async (provider: 'google' | 'github') => {
+    if (startingProvider) return;
+    setStartingProvider(provider);
+    setOauthStartError(null);
+    const startUrl = `/api/auth/${provider}/start?mode=json&redirect_after=${encodeURIComponent(redirectAfter)}`;
+    try {
+      const res = await apiFetch(startUrl, { cache: 'no-store' });
+      const data = await safeJson<{ authorizationUrl?: string; error?: string }>(res);
+      if (!res.ok || !data.authorizationUrl) {
+        throw new Error(data.error || `Unable to start ${provider === 'google' ? 'Google' : 'GitHub'} sign-in.`);
+      }
+      window.location.assign(data.authorizationUrl);
+    } catch (err) {
+      setStartingProvider(null);
+      setOauthStartError(err instanceof Error ? err.message : 'Unable to start sign-in. Please try again.');
+    }
+  };
+
   if (!githubEnabled && !googleEnabled) return null;
   return (
-    <div className="space-y-2 border-t border-[#232832] pt-4">
+    <div className="space-y-2.5 border-t border-[#232832] pt-4">
+      {oauthStartError && (
+        <div className="rounded border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-300">
+          {oauthStartError}
+        </div>
+      )}
       {googleEnabled && (
-        <a
-          href={`/api/auth/google/start?redirect_after=${encodeURIComponent(redirectAfter)}`}
-          className="block w-full rounded-md border border-[#3B414D] px-4 py-2 text-center text-xs font-semibold text-[#E6E9EF] hover:border-sky-500 hover:text-sky-300"
+        <button
+          type="button"
+          disabled={startingProvider !== null}
+          onClick={() => void beginOAuth('google')}
+          className="flex w-full items-center justify-center gap-2 rounded-md border border-[#3B414D] bg-[#0B0D10] px-4 py-2.5 text-xs font-semibold text-[#E6E9EF] transition-colors hover:border-sky-500 hover:text-sky-300 disabled:opacity-60 cursor-pointer"
         >
-          Continue with Google
-        </a>
+          <GoogleIcon />
+          <span>{startingProvider === 'google' ? 'Connecting to Google...' : 'Continue with Google'}</span>
+        </button>
       )}
       {githubEnabled && (
-        <a
-          href={`/api/auth/github/start?redirect_after=${encodeURIComponent(redirectAfter)}`}
-          className="block w-full rounded-md border border-[#3B414D] px-4 py-2 text-center text-xs font-semibold text-[#E6E9EF] hover:border-sky-500 hover:text-sky-300"
+        <button
+          type="button"
+          disabled={startingProvider !== null}
+          onClick={() => void beginOAuth('github')}
+          className="flex w-full items-center justify-center gap-2 rounded-md border border-[#3B414D] bg-[#0B0D10] px-4 py-2.5 text-xs font-semibold text-[#E6E9EF] transition-colors hover:border-sky-500 hover:text-sky-300 disabled:opacity-60 cursor-pointer"
         >
-          Continue with GitHub
-        </a>
+          <GitHubIcon />
+          <span>{startingProvider === 'github' ? 'Connecting to GitHub...' : 'Continue with GitHub'}</span>
+        </button>
       )}
       <p className="text-center text-[11px] text-[#9CA3AF]">
         We only read your name, avatar and verified email
@@ -85,12 +160,21 @@ function oauthErrorMessage(searchParams: URLSearchParams): string | null {
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { setSession } = useApp();
+  const { user, setSession } = useApp();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const postLoginPath = resolvePostAuthDestination(location.state);
+
+  useEffect(() => {
+    if (user) {
+      navigate(postLoginPath, { replace: true });
+    }
+  }, [user, navigate, postLoginPath]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,7 +191,7 @@ export function LoginPage() {
         throw new Error(json.error || 'Sign in failed.');
       }
       setSession(json.user);
-      navigate('/workspace/dietrichgebert__ponytail');
+      navigate(postLoginPath, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -179,7 +263,7 @@ export function LoginPage() {
             </button>
           </form>
 
-          <OAuthSignInOptions redirectAfter="/login" />
+          <OAuthSignInOptions redirectAfter={postLoginPath} />
 
           <p className="text-center text-xs text-[#9CA3AF]">
             New to Plupus?{' '}
@@ -195,31 +279,45 @@ export function LoginPage() {
 
 export function SignupPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { setSession } = useApp();
+  const { user, setSession } = useApp();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('Student');
   const [password, setPassword] = useState('');
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const postSignupPath = resolvePostAuthDestination(location.state);
+
+  useEffect(() => {
+    if (user) {
+      navigate(postSignupPath, { replace: true });
+    }
+  }, [user, navigate, postSignupPath]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!ageConfirmed) {
+      setError('You must confirm that you are at least 13 years old to create an account.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, role, password }),
+        body: JSON.stringify({ name, email, role, password, ageConfirmed }),
       });
       const json = await safeJson<{ user?: UserProfile; error?: string }>(res);
       if (!res.ok || !json.user) {
         throw new Error(json.error || 'Registration failed.');
       }
       setSession(json.user);
-      navigate('/workspace/dietrichgebert__ponytail');
+      navigate(postSignupPath, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
@@ -280,17 +378,20 @@ export function SignupPage() {
               <label htmlFor="signup-role" className="block text-xs font-medium text-[#D1D5DB]">
                 Role
               </label>
-              <select
+              <ThemedSelect
                 id="signup-role"
+                ariaLabel="Role"
                 value={role}
-                onChange={(e) => setRole(e.target.value)}
-                className="w-full rounded-md border border-[#232832] bg-[#0B0D10] px-3 py-2 text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
-              >
-                <option value="Student">Student</option>
-                <option value="Software Engineer">Software Engineer</option>
-                <option value="Educator">Educator</option>
-                <option value="Open Source Contributor">Open Source Contributor</option>
-              </select>
+                onChange={setRole}
+                options={[
+                  { value: 'Student', label: 'Student' },
+                  { value: 'Software Engineer', label: 'Software Engineer' },
+                  { value: 'Educator', label: 'Educator' },
+                  { value: 'Open Source Contributor', label: 'Open Source Contributor' },
+                ]}
+                className="w-full"
+                buttonClassName="px-3 py-2 text-xs"
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -309,6 +410,17 @@ export function SignupPage() {
               />
             </div>
 
+            <label className="flex items-start gap-2.5 text-xs text-[#D1D5DB] cursor-pointer">
+              <input
+                type="checkbox"
+                required
+                checked={ageConfirmed}
+                onChange={(e) => setAgeConfirmed(e.target.checked)}
+                className="mt-0.5 rounded border-[#3B414D] bg-[#0B0D10] text-sky-500 focus:ring-sky-500"
+              />
+              <span>I confirm that I am at least 13 years old.</span>
+            </label>
+
             {error && (
               <div className="rounded border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
                 {error}
@@ -324,7 +436,7 @@ export function SignupPage() {
             </button>
           </form>
 
-          <OAuthSignInOptions redirectAfter="/signup" />
+          <OAuthSignInOptions redirectAfter={postSignupPath} />
 
           <p className="text-center text-xs text-[#9CA3AF]">
             Already have an account?{' '}

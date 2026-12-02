@@ -14,11 +14,12 @@ import {
   VolumeX,
   Square,
   Loader2,
-  PanelLeftClose,
+  PanelLeft,
   Plus,
   Pencil,
   FileJson,
   FileText,
+  Menu,
 } from 'lucide-react';
 import type {
   ChatCitation,
@@ -86,7 +87,7 @@ function renderCodeChip(
         type="button"
         onClick={() => onTraceToken(codeText)}
         title={`Click to trace "${codeText}" in code`}
-        className="inline rounded bg-[#1A1F28] px-1 py-0.5 font-mono text-[11px] text-sky-300 underline decoration-sky-500/40 underline-offset-2 hover:bg-sky-500/20 hover:text-sky-200 hover:decoration-sky-400 transition-colors cursor-pointer text-left"
+        className="inline font-mono text-[11px] text-sky-300 underline decoration-sky-500/50 underline-offset-2 hover:text-sky-200 hover:decoration-sky-400 transition-colors cursor-pointer text-left"
       >
         {codeText}
       </button>
@@ -95,7 +96,7 @@ function renderCodeChip(
   return (
     <code
       key={key}
-      className="rounded bg-[#1A1F28] px-1 py-0.5 font-mono text-[11px] text-sky-300"
+      className="font-mono text-[11px] text-sky-300 underline decoration-sky-500/40 underline-offset-2"
     >
       {codeText}
     </code>
@@ -266,6 +267,8 @@ export function ChatPanel({
   onTraceCode,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
+  const [showChatMenu, setShowChatMenu] = useState(false);
+  const chatMenuRef = useRef<HTMLElement | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [inlineKey, setInlineKey] = useState('');
   const [inlineSubmitting, setInlineSubmitting] = useState(false);
@@ -276,9 +279,30 @@ export function ChatPanel({
   const [speechState, setSpeechState] = useState<'idle' | 'loading' | 'playing'>('idle');
   const [speechEngineLabel, setSpeechEngineLabel] = useState<string>('');
   const [traceNotice, setTraceNotice] = useState<string | null>(null);
+  const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [pendingDeleteAction, setPendingDeleteAction] = useState<'single' | 'all' | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const previousScrollHeightRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!showChatMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (chatMenuRef.current && !chatMenuRef.current.contains(event.target as Node)) {
+        setShowChatMenu(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowChatMenu(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showChatMenu]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const dragDepthRef = useRef(0);
   const traceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -288,6 +312,11 @@ export function ChatPanel({
   const lastAutoReadIdRef = useRef<string | null>(null);
   const prevChatIdForAutoReadRef = useRef<string | null>(activeChatId);
   const prevMessageCountRef = useRef<number>(messages.length);
+
+  useEffect(() => {
+    setRenamingChatId(null);
+    setPendingDeleteAction(null);
+  }, [activeChatId]);
 
   const handleTraceToken = async (token: string, citations?: ChatCitation[]) => {
     if (!onTraceCode) return;
@@ -454,8 +483,8 @@ export function ChatPanel({
 
   return (
     <div
-      className={`flex h-full flex-col bg-[#111419] border-r transition-colors ${
-        isDraggingOver ? 'border-sky-500 ring-1 ring-inset ring-sky-500/50' : 'border-[#232832]'
+      className={`relative flex h-full flex-col bg-[#111419] transition-colors ${
+        isDraggingOver ? 'ring-2 ring-inset ring-sky-500/60' : ''
       }`}
       onDragEnter={(e) => {
         if (hasSnippetPayload(e.dataTransfer)) {
@@ -481,28 +510,183 @@ export function ChatPanel({
       }}
       onDrop={handleDrop}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#232832] px-3.5 py-2.5">
-        <div className="min-w-0">
-          <h2 className="text-xs font-semibold text-[#E6E9EF]">Tutor Chat</h2>
-          <p className="truncate text-[11px] text-[#6B7280]">
-            Grounded in {repositoryName}
-            {hasCustomGeminiKey ? ' · Custom Gemini key' : ''}
-          </p>
-          {keyStatusError && (
-            <p className="text-[10px] text-amber-400">{keyStatusError}</p>
-          )}
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
+      {/* Claude-style solid slide-out chat drawer */}
+      {showChatMenu && (
+        <div
+          aria-hidden="true"
+          onClick={() => setShowChatMenu(false)}
+          className="absolute inset-0 z-30 bg-black/25 dark:bg-black/50 transition-opacity"
+        />
+      )}
+      <aside
+        ref={chatMenuRef}
+        aria-label="Chat history and options"
+        aria-hidden={!showChatMenu}
+        className={`absolute inset-y-0 left-0 z-40 flex w-[84%] max-w-[272px] flex-col border-r border-[#a9cde0] bg-[#d8edf8] shadow-2xl transition-transform duration-200 ease-out dark:border-white/10 dark:bg-[#0d0d10] ${
+          showChatMenu ? 'translate-x-0' : '-translate-x-full pointer-events-none'
+        }`}
+      >
+        <div className="flex items-center justify-between border-b border-[#b2d4e6] px-3 py-2.5 select-none dark:border-white/10">
+          <span className="text-xs font-semibold text-[#132834] dark:text-[#F3F4F6]">Chats</span>
           <button
             type="button"
-            onClick={onCollapse}
-            title="Collapse Tutor Chat"
-            aria-label="Collapse Tutor Chat"
-            className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
+            onClick={() => setShowChatMenu(false)}
+            aria-label="Close chat menu"
+            className="rounded-md p-1 text-[#334e5e] hover:bg-[#c2e1f1] hover:text-[#132834] dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
           >
-            <PanelLeftClose className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
+        </div>
+
+        <div className="p-2.5 border-b border-[#b2d4e6] dark:border-white/10">
+          <button
+            type="button"
+            onClick={() => {
+              onCreateChat();
+              setShowChatMenu(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg border border-[#9ec6dc] bg-[#eaf6fc] px-3 py-2 text-xs font-medium text-[#132834] hover:bg-[#f4fbfe] dark:border-white/12 dark:bg-[#18181c] dark:text-white dark:hover:bg-[#232329] cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5 text-[#226e91] dark:text-white" />
+            <span>New Chat</span>
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-2.5 space-y-1">
+          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-[#466373] dark:text-zinc-500">
+            Recents
+          </div>
+          {loadingChats ? (
+            <div className="px-2 py-1.5 text-[11px] text-[#466373] dark:text-zinc-500">Loading chats...</div>
+          ) : chats.length === 0 ? (
+            <div className="px-2 py-1.5 text-[11px] text-[#466373] dark:text-zinc-500">No saved chats yet</div>
+          ) : (
+            chats.map((chat) => {
+              const active = chat.id === activeChatId;
+              return (
+                <button
+                  key={chat.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectChat(chat.id);
+                    setShowChatMenu(false);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#b9ddf0] font-medium text-[#132834] dark:bg-white/12 dark:text-white'
+                      : 'text-[#1f3b4a] hover:bg-[#c8e4f3] dark:text-zinc-300 dark:hover:bg-white/8 dark:hover:text-white'
+                  }`}
+                >
+                  <span className="truncate">{chat.title}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="border-t border-[#b2d4e6] p-2.5 space-y-0.5 dark:border-white/10">
+          <button
+            type="button"
+            disabled={!activeChatId}
+            onClick={() => {
+              const chat = chats.find((item) => item.id === activeChatId);
+              if (!activeChatId || !chat) return;
+              setPendingDeleteAction(null);
+              setRenamingChatId(activeChatId);
+              setRenameDraft(chat.title);
+              setShowChatMenu(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[#1f3b4a] hover:bg-[#c8e4f3] disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-white/8 dark:hover:text-white cursor-pointer"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            <span>Rename current chat</span>
+          </button>
+          <button
+            type="button"
+            disabled={!activeChatId}
+            onClick={() => {
+              if (activeChatId) onExportChat(activeChatId, 'json');
+              setShowChatMenu(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[#1f3b4a] hover:bg-[#c8e4f3] disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-white/8 dark:hover:text-white cursor-pointer"
+          >
+            <FileJson className="h-3.5 w-3.5" />
+            <span>Download chat (JSON)</span>
+          </button>
+          <button
+            type="button"
+            disabled={!activeChatId}
+            onClick={() => {
+              if (activeChatId) onExportChat(activeChatId, 'markdown');
+              setShowChatMenu(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[#1f3b4a] hover:bg-[#c8e4f3] disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-white/8 dark:hover:text-white cursor-pointer"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>Download chat (Markdown)</span>
+          </button>
+          <button
+            type="button"
+            disabled={!activeChatId}
+            onClick={() => {
+              if (!activeChatId) return;
+              setRenamingChatId(null);
+              setPendingDeleteAction('single');
+              setShowChatMenu(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Delete current chat</span>
+          </button>
+          {chats.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                stopSpeaking();
+                setRenamingChatId(null);
+                setPendingDeleteAction('all');
+                setShowChatMenu(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete all chats</span>
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#232832] px-3 py-2.5 select-none">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowChatMenu((open) => !open)}
+            title="Chat history & options"
+            aria-label="Chat history and options"
+            aria-expanded={showChatMenu}
+            className={`shrink-0 rounded-md p-1.5 transition-colors cursor-pointer ${
+              showChatMenu
+                ? 'bg-sky-500/15 text-sky-300'
+                : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
+            }`}
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+
+          <div className="min-w-0">
+            <h2 className="text-xs font-semibold text-[#E6E9EF]">Tutor Chat</h2>
+            <p className="truncate text-[11px] text-[#6B7280]">
+              Grounded in {repositoryName}
+              {hasCustomGeminiKey ? ' · Custom Gemini key' : ''}
+            </p>
+            {keyStatusError && (
+              <p className="text-[10px] text-amber-400">{keyStatusError}</p>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -550,94 +734,97 @@ export function ChatPanel({
           >
             <KeyRound className="h-3.5 w-3.5" />
           </Link>
-          {chats.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                if (window.confirm('Delete all chats for this repository?')) onClearChat();
-              }}
-              title="Delete all chats for this repository"
-              className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="Collapse Tutor Chat"
+            aria-label="Collapse Tutor Chat"
+            className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
+          >
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
-      <div className="flex items-center gap-1 border-b border-[#232832] px-2 py-1.5">
-        <select
-          aria-label="Select chat"
-          value={activeChatId ?? ''}
-          disabled={loadingChats || chats.length === 0}
-          onChange={(event) => onSelectChat(event.target.value)}
-          className="min-w-0 flex-1 rounded border border-[#232832] bg-[#0B0D10] px-2 py-1 text-[11px] text-[#D1D5DB] disabled:opacity-60"
-        >
-          <option value="" disabled>
-            {loadingChats ? 'Loading chats...' : chats.length ? 'Select chat' : 'No saved chats'}
-          </option>
-          {chats.map((chat) => (
-            <option key={chat.id} value={chat.id}>{chat.title}</option>
-          ))}
-        </select>
-        <button
-          type="button"
-          onClick={onCreateChat}
-          title="Start a new chat"
-          aria-label="Start a new chat"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={!activeChatId}
-          onClick={() => {
-            const chat = chats.find((item) => item.id === activeChatId);
-            if (!activeChatId || !chat) return;
-            const title = window.prompt('Rename chat', chat.title)?.trim();
-            if (title) onRenameChat(activeChatId, title);
+      {renamingChatId && renamingChatId === activeChatId && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = renameDraft.trim();
+            if (trimmed) {
+              onRenameChat(renamingChatId, trimmed);
+            }
+            setRenamingChatId(null);
           }}
-          title="Rename chat"
-          aria-label="Rename chat"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40"
+          className="flex items-center gap-1.5 border-b border-[#232832] bg-[#0D1015] px-2.5 py-1.5"
         >
-          <Pencil className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={!activeChatId}
-          onClick={() => activeChatId && onExportChat(activeChatId, 'json')}
-          title="Export chat as JSON"
-          aria-label="Export chat as JSON"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40"
+          <input
+            type="text"
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setRenamingChatId(null);
+              }
+            }}
+            placeholder="Chat title"
+            aria-label="New chat title"
+            autoFocus
+            className="min-w-0 flex-1 rounded border border-[#232832] bg-[#0B0D10] px-2 py-1 text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!renameDraft.trim()}
+            className="rounded bg-sky-500 px-2 py-1 text-[11px] font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-40 cursor-pointer"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={() => setRenamingChatId(null)}
+            className="rounded border border-[#232832] px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+
+      {pendingDeleteAction && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px]"
         >
-          <FileJson className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={!activeChatId}
-          onClick={() => activeChatId && onExportChat(activeChatId, 'markdown')}
-          title="Export chat as Markdown"
-          aria-label="Export chat as Markdown"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-sky-300 disabled:opacity-40"
-        >
-          <FileText className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={!activeChatId}
-          onClick={() => {
-            if (activeChatId && window.confirm('Delete this chat?')) onDeleteChat(activeChatId);
-          }}
-          title="Delete this chat"
-          aria-label="Delete this chat"
-          className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-rose-300 disabled:opacity-40"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      </div>
+          <span className="text-rose-300">
+            {pendingDeleteAction === 'all'
+              ? 'Delete all chats for this repository?'
+              : 'Delete this chat?'}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPendingDeleteAction(null)}
+              className="rounded border border-[#232832] px-2 py-0.5 text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const action = pendingDeleteAction;
+                setPendingDeleteAction(null);
+                if (action === 'all') {
+                  onClearChat();
+                } else if (activeChatId) {
+                  onDeleteChat(activeChatId);
+                }
+              }}
+              className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Active Workspace Focus Strip */}
       <div className="border-b border-[#232832] bg-[#0D1015] px-3.5 py-1.5 text-[11px] text-[#9CA3AF]">
@@ -869,7 +1056,7 @@ export function ChatPanel({
                         key={`${cit.file_path}-${idx}`}
                         type="button"
                         onClick={() => onOpenCitation(cit.file_path, cit.start_line, cit.end_line)}
-                        className="inline-flex items-center gap-1 rounded border border-[#232832] bg-[#0B0D10] px-2 py-0.5 font-mono text-[10px] text-sky-400 hover:border-sky-500/60 hover:text-sky-300 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 font-mono text-[11px] text-sky-400 underline decoration-sky-500/50 underline-offset-2 hover:text-sky-300 hover:decoration-sky-400 transition-colors cursor-pointer"
                       >
                         <FileCode2 className="h-3 w-3 shrink-0" />
                         <span>
@@ -936,10 +1123,66 @@ export function ChatPanel({
               </pre>
             </div>
           )}
+        {/* Require user's own Gemini API key to use chat (diagrams/code stay free without a key) */}
+        {hasCustomGeminiKey === false && (
+          <div className="mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-2">
+            <div className="flex items-start gap-2 text-[11px] text-amber-300">
+              <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>Add your Google Gemini API key to use chat.</span>
+            </div>
+            {onQuickApplyGeminiKey ? (
+              <div className="flex gap-1.5">
+                <input
+                  type="password"
+                  value={inlineKey}
+                  onChange={(e) => setInlineKey(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (!inlineKey.trim() || inlineSubmitting) return;
+                      setInlineError(null);
+                      setInlineSubmitting(true);
+                      void onQuickApplyGeminiKey(inlineKey.trim()).then((errText) => {
+                        setInlineSubmitting(false);
+                        if (errText) setInlineError(errText);
+                        else setInlineKey('');
+                      });
+                    }
+                  }}
+                  placeholder="Paste AIza... Gemini API key"
+                  aria-label="Chat Gemini API key"
+                  className="min-w-0 flex-1 rounded border border-[#232832] bg-[#0B0D10] px-2 py-1 font-mono text-[11px] text-[#E6E9EF] placeholder-[#6B7280] focus:border-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={inlineSubmitting || !inlineKey.trim()}
+                  onClick={async () => {
+                    if (!inlineKey.trim() || inlineSubmitting) return;
+                    setInlineError(null);
+                    setInlineSubmitting(true);
+                    const errText = await onQuickApplyGeminiKey(inlineKey.trim());
+                    setInlineSubmitting(false);
+                    if (errText) setInlineError(errText);
+                    else setInlineKey('');
+                  }}
+                  className="shrink-0 rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
+                >
+                  {inlineSubmitting ? 'Saving...' : 'Save Key'}
+                </button>
+              </div>
+            ) : (
+              <Link to="/settings" className="inline-block text-[11px] text-sky-400 underline">
+                Open Settings to add Gemini key
+              </Link>
+            )}
+            {inlineError && <p className="text-[11px] text-rose-400">{inlineError}</p>}
+          </div>
+        )}
           <textarea
             ref={textareaRef}
             rows={2}
             value={input}
+            disabled={hasCustomGeminiKey === false}
             onChange={(e) => setInput(e.target.value)}
             onDragOver={(e) => {
               if (hasSnippetPayload(e.dataTransfer)) {
@@ -955,15 +1198,17 @@ export function ChatPanel({
               }
             }}
             placeholder={
-              isDraggingOver
-                ? 'Drop code block here to attach...'
-                : 'Ask about this repo, file, function, or drag code here...'
+              hasCustomGeminiKey === false
+                ? 'Add your Gemini API key above to use chat...'
+                : isDraggingOver
+                  ? 'Drop code block here to attach...'
+                  : 'Ask about this repo, file, function, or drag code here...'
             }
-            className="w-full resize-none bg-transparent py-2 pl-3 pr-10 text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:outline-none"
+            className="w-full resize-none bg-transparent py-2 pl-3 pr-10 text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
           />
           <button
             type="submit"
-            disabled={loading || !input.trim()}
+            disabled={loading || !input.trim() || hasCustomGeminiKey === false}
             aria-label="Send question"
             className="absolute bottom-2 right-2 rounded bg-sky-500 p-1.5 text-[#0B0D10] hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >

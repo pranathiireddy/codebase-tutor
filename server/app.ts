@@ -6,19 +6,29 @@ import { z } from 'zod';
 import {
   clearRepositoryCache,
   getAnalyzedRepo,
+  getRepoStoreStats,
   getRepositoryRecord,
   listRepositories,
+  PONYTAIL_REPO_ID,
   PONYTAIL_REPO_URL,
   startRepositoryAnalysis,
+  subscribeRepositoryEvents,
 } from './repoStore.ts';
 import { verifyGitHubToken } from './github.ts';
 import {
   generateGroundedExplanation,
+  generateGroundedExplanationStream,
+  generateInterviewScorecard,
+  generateInterviewTurn,
   generateSpeechAudio,
+  getGeminiQuotaStatus,
   isServerGeminiKeyRejected,
   verifyGeminiApiKey,
 } from './gemini.ts';
 import { config } from './config.ts';
+import { buildTraceIndex, type TraceMatch } from './analyzer.ts';
+import { applyElkLayout, buildModuleDrilldownDiagram } from './diagrams.ts';
+import { buildWikiToc, generateAiWikiChapter, getWikiChapter } from './wiki.ts';
 import {
   consumeGeminiDailyQuota,
   countOAuthAccountsForUser,
@@ -26,12 +36,15 @@ import {
   changePasswordAndRotateSession,
   clearFailedLogins,
   clearChats,
+  completeInterviewSession,
   completeTourStep,
   createChat,
+  createInterviewSession,
   createOAuthState,
   createOAuthUser,
   consumeOAuthState,
   deleteChat,
+  deleteUserAccount,
   findOAuthAccount,
   getOAuthAccountForUser,
   getAllChatMessages,
@@ -50,9 +63,11 @@ import {
   insertUser,
   listChatsForRepository,
   listExploredItems,
+  listInterviewSessionsForRepository,
   listTourProgress,
   listActiveSessions,
   listGithubAppInstallations,
+  listPublicRepositoryIds,
   markExploredItem,
   recordAuditEvent,
   recordFailedLogin,
@@ -63,8 +78,12 @@ import {
   renameChat,
   revokeAllSessions,
   revokeSession,
+  getGeminiDailyUsage,
+  getInterviewSessionByChatId,
   saveChatExchange,
+  saveChatMessage,
   saveUserPreferences,
+  updateInterviewSessionProgress,
   type OAuthProvider,
   type UserApiKeyProvider,
   type ChatMessageRecord,
@@ -76,7 +95,6 @@ import {
   clearGoogleOAuthStateCookie,
   createSessionCredentials,
   csrfProtection,
-  currentSessionIdHash,
   getAuthContext,
   hashPassword,
   LOGIN_LOCK_DURATION_MS,
@@ -99,7 +117,16 @@ import {
   verifyDummyPassword,
   verifyPassword,
 } from './auth.ts';
-import type { ChatCitation, ChatContext, DiagramType, UserProfile } from '../src/types/codebase.ts';
+import {
+  formatInterviewFocusLabel,
+  MOCK_INTERVIEW_FOCUS_OPTIONS,
+  type ChatCitation,
+  type ChatContext,
+  type DiagramType,
+  type InterviewFocus,
+  type InterviewLevel,
+  type UserProfile,
+} from '../src/types/codebase.ts';
 import { getGitHubAuthorizationUrl, fetchGitHubIdentity, GitHubOAuthError } from './githubOAuth.ts';
 import { getGoogleAuthorizationUrl, fetchGoogleIdentity, GoogleOAuthError } from './googleOAuth.ts';
 import { decryptSecret, decryptUserApiKey, encryptSecret, encryptUserApiKey } from './secretCrypto.ts';
@@ -175,6 +202,32 @@ export function createApp(): express.Express {
   if (config.trustProxy !== false) {
     app.set('trust proxy', config.trustProxy);
   }
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestId = req.get('X-Request-Id')?.slice(0, 64) || crypto.randomUUID();
+    const startedAt = Date.now();
+    res.setHeader('X-Request-Id', requestId);
+    res.on('finish', () => {
+      if (process.env.NODE_ENV === 'test' || req.path === '/api/health') return;
+      if (!req.path.startsWith('/api')) return;
+      const entry = {
+        level: res.statusCode >= 500 ? 'error' : 'info',
+        requestId,
+        method: req.method,
+        path: redactSecrets(req.path),
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+      };
+      console.log(JSON.stringify(entry));
+    });
+    next();
+  });
   app.use((_req: Request, res: Response, next: NextFunction) => {
     const sendJson = res.json.bind(res);
     res.json = ((body: unknown) => sendJson(redactErrorFields(body))) as Response['json'];
@@ -278,6 +331,24 @@ export function createApp(): express.Express {
     legacyHeaders: false,
     message: { error: 'Too many GitHub sign-in attempts. Try again later.' },
   });
+  const analyzeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (_req, res) => `analyze:${getRequestUser(res)?.id ?? 'anonymous'}`,
+    message: { error: 'Too many repository analysis requests. Please wait a few minutes.' },
+  });
+  const aiAndKeyLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (_req, res) => `ai:${getRequestUser(res)?.id ?? 'anonymous'}`,
+    message: { error: 'Too many AI or credential test requests. Please slow down.' },
+  });
+  // Synchronous per-user reservation prevents concurrent analyze requests from bypassing FREE_CUSTOM_REPO_LIMIT.
+  const pendingAnalyzeReposByUser = new Map<string, Set<string>>();
   const githubCallbackLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 30,
@@ -373,6 +444,12 @@ export function createApp(): express.Express {
     });
 
     app.get(`/api/auth/${provider}/start`, githubStartLimiter, optionalAuth, (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const secPurpose = `${req.get('Sec-Purpose') ?? ''} ${req.get('Purpose') ?? ''}`.toLowerCase();
+      if (secPurpose.includes('prefetch') || secPurpose.includes('prerender')) {
+        res.status(204).end();
+        return;
+      }
       const rawPurpose = req.query.purpose;
       if (rawPurpose !== undefined && rawPurpose !== 'login') {
         res.status(400).json({ error: `${spec.label} account linking must be started by an authenticated request.` });
@@ -383,7 +460,26 @@ export function createApp(): express.Express {
         res.status(503).json({ error: `${spec.label} sign-in is not configured.` });
         return;
       }
-      const redirectAfter = parseRelativeRedirect(req.query.redirect_after, '/workspace');
+      const configuredRedirectUri =
+        provider === 'google' ? config.googleRedirectUri : config.githubRedirectUri;
+      if (config.nodeEnv !== 'test' && configuredRedirectUri) {
+        try {
+          const callbackOrigin = new URL(configuredRedirectUri);
+          const reqHost = req.get('host');
+          if (reqHost && reqHost.toLowerCase() !== callbackOrigin.host.toLowerCase()) {
+            const canonicalStart = `${callbackOrigin.origin}${req.originalUrl}`;
+            if (req.query.mode === 'json') {
+              res.json({ authorizationUrl: canonicalStart });
+            } else {
+              res.redirect(canonicalStart);
+            }
+            return;
+          }
+        } catch {
+          // ignore malformed redirect URI here; getAuthorizationUrl handles validation
+        }
+      }
+      const redirectAfter = parseRelativeRedirect(req.query.redirect_after, '/');
       if (!redirectAfter) {
         res.status(400).json({ error: 'The redirect must be a relative path.' });
         return;
@@ -407,6 +503,10 @@ export function createApp(): express.Express {
       });
       spec.setStateCookie(res, state);
       audit(req, `${provider}_login_start`, auth?.user.id ?? null);
+      if (req.query.mode === 'json') {
+        res.json({ authorizationUrl });
+        return;
+      }
       res.redirect(authorizationUrl);
     });
 
@@ -456,6 +556,7 @@ export function createApp(): express.Express {
       githubCallbackLimiter,
       optionalAuth,
       async (req: Request, res: Response, next: NextFunction) => {
+        res.setHeader('Cache-Control', 'no-store');
         const stateValue = req.query.state;
         const cookieState = req.cookies?.[spec.cookieName];
         if (
@@ -561,7 +662,7 @@ export function createApp(): express.Express {
               provider
             );
             const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
-              ? '/workspace'
+              ? '/'
               : state.redirectAfter;
             completeOAuthLogin(req, res, provider, linked.user, successRedirect);
             return;
@@ -588,7 +689,7 @@ export function createApp(): express.Express {
           const concurrentLogin = findOAuthAccount(identity.providerUserId, provider);
           if (concurrentLogin) {
             const successRedirect = ['/login', '/signup'].includes(state.redirectAfter)
-              ? '/workspace'
+              ? '/'
               : state.redirectAfter;
             completeOAuthLogin(req, res, provider, concurrentLogin.user, successRedirect);
             return;
@@ -628,7 +729,13 @@ export function createApp(): express.Express {
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'codebase-tutor' });
+  res.json({
+    status: 'ok',
+    service: 'codebase-tutor',
+    uptimeSec: Math.round(process.uptime()),
+    memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    ...getRepoStoreStats(),
+  });
 });
 
 // Auth routes
@@ -639,13 +746,26 @@ app.get('/api/auth/csrf', (req: Request, res: Response) => {
 registerOAuthRoutes('github');
 registerOAuthRoutes('google');
 
+const ALLOWED_SIGNUP_ROLES = new Set([
+  'Student',
+  'Software Engineer',
+  'Educator',
+  'Open Source Contributor',
+  'Student / Developer',
+]);
+
 app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Response) => {
-  const { name, email, password, role } = (req.body ?? {}) as {
+  const { name, email, password, role, ageConfirmed } = (req.body ?? {}) as {
     name?: unknown;
     email?: unknown;
     password?: unknown;
     role?: unknown;
+    ageConfirmed?: unknown;
   };
+  if (ageConfirmed !== true) {
+    res.status(400).json({ error: 'You must confirm that you are at least 13 years old.' });
+    return;
+  }
   const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
   const cleanName = typeof name === 'string' ? name.trim() : '';
   if (
@@ -655,6 +775,15 @@ app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Resp
     typeof password !== 'string'
   ) {
     res.status(400).json({ error: 'Enter a name and a valid email address.' });
+    return;
+  }
+  if (/[\u0000-\u001f\u007f<>]/.test(cleanName)) {
+    res.status(400).json({ error: 'Name contains invalid characters.' });
+    return;
+  }
+  const cleanRole = typeof role === 'string' ? role.trim() : '';
+  if (cleanRole && !ALLOWED_SIGNUP_ROLES.has(cleanRole)) {
+    res.status(400).json({ error: 'Choose a valid role.' });
     return;
   }
   const passwordError = validatePassword(password, cleanEmail, cleanName);
@@ -667,7 +796,7 @@ app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Resp
     id: crypto.randomUUID(),
     name: cleanName,
     email: cleanEmail,
-    role: typeof role === 'string' && role.trim() ? role.trim() : 'Student / Developer',
+    role: cleanRole || 'Student / Developer',
     passwordHash: await hashPassword(password),
   };
   if (!insertUser(user)) {
@@ -818,6 +947,23 @@ app.post('/api/auth/logout', optionalAuth, (req: Request, res: Response) => {
   if (auth) {
     revokeSession(auth.session.idHash, auth.user.id, Date.now());
     audit(req, 'logout', auth.user.id);
+  }
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.delete('/api/auth/account', requireAuth, (req: Request, res: Response) => {
+  const auth = getAuthContext(res)!;
+  if (req.body?.confirm !== 'DELETE') {
+    res.status(400).json({ error: 'Type DELETE to confirm account deletion.' });
+    return;
+  }
+  clearRepositoryCache(auth.user.id);
+  audit(req, 'account_deleted', auth.user.id);
+  const deleted = deleteUserAccount(auth.user.id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
   }
   clearSessionCookie(res);
   res.json({ ok: true });
@@ -974,17 +1120,72 @@ app.delete(
   }
 );
 
+// shortcut: counts persisted public repos + active in-memory private repos; replace with a plan/quota DB column when subscriptions launch.
+const FREE_CUSTOM_REPO_LIMIT = 1;
+
+function getUserCustomRepositoryIds(userId: string): Set<string> {
+  const ids = new Set<string>(
+    listPublicRepositoryIds(userId).filter((id) => id !== PONYTAIL_REPO_ID)
+  );
+  for (const repo of listRepositories(userId)) {
+    if (!repo.isFeaturedDemo && repo.stage !== 'error') {
+      ids.add(repo.id);
+    }
+  }
+  return ids;
+}
+
 // Repositories API
 app.get('/api/repositories', optionalAuth, (_req: Request, res: Response) => {
   const user = getRequestUser(res);
+  const used = user ? getUserCustomRepositoryIds(user.id).size : 0;
   res.json({
     repositories: listRepositories(user?.id),
     featuredDemoUrl: PONYTAIL_REPO_URL,
+    repoLimit: user
+      ? { used, limit: FREE_CUSTOM_REPO_LIMIT, reached: used >= FREE_CUSTOM_REPO_LIMIT }
+      : undefined,
   });
 });
 
+function buildGeminiQuotaPayload(userId: string) {
+  const userGeminiKey = getUserApiKey(userId, 'gemini');
+  const decryptedUserKey = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const serverKey = config.geminiApiKey ?? '';
+  const serverKeyEnabled = config.allowServerKey && Boolean(serverKey && serverKey !== 'MY_GEMINI_API_KEY');
+  const keySource: 'user' | 'server' | 'none' = decryptedUserKey
+    ? 'user'
+    : serverKeyEnabled
+      ? 'server'
+      : 'none';
+  const activeKey = decryptedUserKey ?? (serverKeyEnabled ? serverKey : undefined);
+  const live = activeKey ? getGeminiQuotaStatus(activeKey) : { state: 'unknown' as const };
+  const utcDate = new Date().toISOString().slice(0, 10);
+  const serverDailyUsed = getGeminiDailyUsage(userId, utcDate);
+  const serverDailyCap = config.serverKeyDailyCap;
+  const status =
+    keySource === 'none'
+      ? 'unconfigured'
+      : keySource === 'server' && serverDailyUsed >= serverDailyCap
+        ? 'exhausted'
+        : live.state;
+  const message =
+    keySource === 'server' && serverDailyUsed >= serverDailyCap
+      ? `Daily server Gemini request cap reached (${serverDailyUsed}/${serverDailyCap}). Add your own key or try tomorrow.`
+      : live.message;
+  return {
+    keySource,
+    status,
+    message,
+    updatedAt: live.updatedAt,
+    serverDailyUsed,
+    serverDailyCap,
+  };
+}
+
 // Settings status and user-scoped encrypted API keys
 app.get('/api/settings/status', requireAuth, (_req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
   const geminiKey = config.geminiApiKey ?? '';
   const githubTok = config.githubToken ?? '';
   res.json({
@@ -995,6 +1196,34 @@ app.get('/api/settings/status', requireAuth, (_req: Request, res: Response) => {
       !isServerGeminiKeyRejected(geminiKey),
     serverGeminiRejected: isServerGeminiKeyRejected(),
     hasServerGithubToken: Boolean(githubTok),
+    geminiQuota: buildGeminiQuotaPayload(user.id),
+  });
+});
+
+app.post('/api/settings/gemini/quota-check', requireAuth, aiAndKeyLimiter, async (_req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const decryptedUserKey = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const serverKey = config.geminiApiKey ?? '';
+  const serverKeyEnabled = config.allowServerKey && Boolean(serverKey && serverKey !== 'MY_GEMINI_API_KEY');
+  const keyToTest = decryptedUserKey ?? (serverKeyEnabled ? serverKey : undefined);
+
+  if (!keyToTest) {
+    res.json({
+      valid: false,
+      error: 'No Gemini API key is configured. Save your Gemini API key below.',
+      geminiQuota: buildGeminiQuotaPayload(user.id),
+    });
+    return;
+  }
+
+  const verification = await verifyGeminiApiKey(keyToTest, userGeminiKey?.model ?? undefined);
+  res.json({
+    valid: verification.valid,
+    model: verification.model,
+    note: verification.note,
+    error: verification.error,
+    geminiQuota: buildGeminiQuotaPayload(user.id),
   });
 });
 
@@ -1009,9 +1238,8 @@ app.get('/api/settings/keys', requireAuth, (_req: Request, res: Response) => {
   res.json({ keys: listUserApiKeys(user.id) });
 });
 
-app.post('/api/settings/keys/:provider/test', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/settings/keys/:provider/test', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const provider = parseUserKeyProvider(String(req.params.provider));
-  const user = getRequestUser(res)!;
   const body = req.body as { value?: unknown; model?: unknown };
   const value = typeof body.value === 'string' ? body.value.trim() : '';
   const model = typeof body.model === 'string' ? body.model.trim() : undefined;
@@ -1106,29 +1334,63 @@ app.patch('/api/settings/keys/gemini', requireAuth, (req: Request, res: Response
   res.json({ ok: true });
 });
 
-app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/repositories/analyze', requireAuth, analyzeLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const { url, forceRefresh } = req.body as { url?: string; forceRefresh?: boolean };
   if (!url || typeof url !== 'string') {
     res.status(400).json({ error: 'Repository URL is required.' });
     return;
   }
+  let reservedRepoId: string | null = null;
   try {
     const defaultOwner = getUserKey(user.id, 'github_owner');
     const repositoryInput =
       defaultOwner && !url.includes('/') && !url.includes(':') ? `${defaultOwner}/${url}` : url;
+    const parsedRepo = parseGitHubUrl(repositoryInput);
+    const canonicalId = `${parsedRepo.owner.toLowerCase()}__${parsedRepo.name.toLowerCase()}`;
+    const isFeaturedDemoRepo = canonicalId === PONYTAIL_REPO_ID;
+    if (!isFeaturedDemoRepo) {
+      const targetRepoId = `${user.id}__${canonicalId}`;
+      const customRepoIds = getUserCustomRepositoryIds(user.id);
+      const pending = pendingAnalyzeReposByUser.get(user.id);
+      if (pending) {
+        for (const pendingId of pending) customRepoIds.add(pendingId);
+      }
+      if (!customRepoIds.has(targetRepoId) && customRepoIds.size >= FREE_CUSTOM_REPO_LIMIT) {
+        res.status(403).json({
+          error:
+            'Free plan includes 1 custom repository. Subscriptions for additional repositories are coming soon.',
+          code: 'FREE_REPO_LIMIT_REACHED',
+          repoLimit: {
+            used: customRepoIds.size,
+            limit: FREE_CUSTOM_REPO_LIMIT,
+            reached: true,
+          },
+        });
+        return;
+      }
+      if (!getUserApiKey(user.id, 'gemini')) {
+        res.status(400).json({
+          error: 'Enter and save your Google Gemini API key before analyzing a new repository.',
+        });
+        return;
+      }
+      const nextPending = pending ?? new Set<string>();
+      nextPending.add(targetRepoId);
+      pendingAnalyzeReposByUser.set(user.id, nextPending);
+      reservedRepoId = targetRepoId;
+    }
     const userGitHubToken = getUserKey(user.id, 'github');
     let githubToken = userGitHubToken;
     if (!githubToken) {
-      const repository = parseGitHubUrl(repositoryInput);
       githubToken = await getGitHubAppTokenForRepository(
         user.id,
-        repository.owner,
-        repository.name
+        parsedRepo.owner,
+        parsedRepo.name
       );
     }
     const record = await startRepositoryAnalysis(repositoryInput, {
-      forceRefresh: Boolean(forceRefresh),
+      forceRefresh: Boolean(forceRefresh) && !isFeaturedDemoRepo,
       githubToken,
       userId: user.id,
     });
@@ -1140,6 +1402,14 @@ app.post('/api/repositories/analyze', requireAuth, async (req: Request, res: Res
     res.status(status).json({
       error: err instanceof Error ? err.message : 'Invalid repository URL.',
     });
+  } finally {
+    if (reservedRepoId) {
+      const pending = pendingAnalyzeReposByUser.get(user.id);
+      if (pending) {
+        pending.delete(reservedRepoId);
+        if (pending.size === 0) pendingAnalyzeReposByUser.delete(user.id);
+      }
+    }
   }
 });
 
@@ -1152,6 +1422,53 @@ app.get('/api/repositories/:id/analysis', optionalAuth, (req: Request, res: Resp
     return;
   }
   res.json({ repository: record });
+});
+
+app.get('/api/repositories/:id/events', optionalAuth, (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const user = getRequestUser(res);
+  const record = getRepositoryRecord(id, user?.id);
+  if (!record) {
+    res.status(404).json({ error: 'Repository not found. Please import it first.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const sendSnapshot = (snap: typeof record) => {
+    res.write(`data: ${JSON.stringify({ repository: snap })}\n\n`);
+  };
+  sendSnapshot(record);
+
+  if (record.stage === 'ready' || record.stage === 'error') {
+    res.end();
+    return;
+  }
+
+  let closed = false;
+  const unsubscribe = subscribeRepositoryEvents(id, (nextRecord) => {
+    if (closed) return;
+    sendSnapshot(nextRecord);
+    if (nextRecord.stage === 'ready' || nextRecord.stage === 'error') {
+      cleanup();
+      res.end();
+    }
+  });
+  const keepAlive = setInterval(() => {
+    if (!closed) res.write(': keepalive\n\n');
+  }, 15_000);
+  keepAlive.unref();
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(keepAlive);
+    unsubscribe();
+  };
+  req.on('close', cleanup);
 });
 
 app.get('/api/repositories/:id/files', optionalAuth, (req: Request, res: Response) => {
@@ -1231,27 +1548,43 @@ app.get('/api/repositories/:id/trace', optionalAuth, (req: Request, res: Respons
   const baseIdent = clean.includes('.') ? clean.split('.').pop()!.trim() : clean;
   const needles = Array.from(new Set([clean, baseIdent].filter((n) => n.length >= 2)));
 
-  // 1. Check extracted symbols first
-  const matchingSymbols = data.analysis.symbols.filter((s) =>
-    needles.some((n) => s.name === n || s.name.toLowerCase() === n.toLowerCase())
-  );
-  if (matchingSymbols.length > 0) {
-    const picked =
-      matchingSymbols.find((s) => preferredFile && s.file_path === preferredFile) ||
-      matchingSymbols.find((s) => needles.includes(s.name)) ||
-      matchingSymbols[0];
+  // 1. O(1) lookup against the pre-built inverted symbol & identifier index
+  if (!data.analysis.traceIndex) {
+    data.analysis.traceIndex = buildTraceIndex(
+      data.analysis.filesMeta,
+      data.analysis.fileContents,
+      data.analysis.symbols
+    );
+  }
+  const traceIndex = data.analysis.traceIndex;
+  const indexedHits: TraceMatch[] = [];
+  for (const needle of needles) {
+    const key = needle.toLowerCase();
+    if (Object.hasOwn(traceIndex, key)) {
+      indexedHits.push(...traceIndex[key]);
+    }
+  }
+  if (indexedHits.length > 0) {
+    indexedHits.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      const aPref = preferredFile && a.file_path === preferredFile ? 0 : 1;
+      const bPref = preferredFile && b.file_path === preferredFile ? 0 : 1;
+      if (aPref !== bPref) return aPref - bPref;
+      return a.start_line - b.start_line;
+    });
+    const best = indexedHits[0];
     res.json({
       match: {
-        file_path: picked.file_path,
-        start_line: picked.start_line,
-        end_line: picked.end_line,
-        symbol_id: picked.id,
+        file_path: best.file_path,
+        start_line: best.start_line,
+        end_line: best.end_line,
+        ...(best.symbol_id ? { symbol_id: best.symbol_id } : {}),
       },
     });
     return;
   }
 
-  // 2. Search file contents (prioritize preferredFile; rank exact decl > case-insensitive decl > non-import ref > filename match > import ref)
+  // 2. Fallback scan only when query is not an indexed identifier (e.g. punctuation/path fragment)
   const orderedFiles = [...data.analysis.filesMeta]
     .filter((f) => f.role !== 'asset')
     .sort((a, b) => {
@@ -1362,7 +1695,7 @@ app.get('/api/repositories/:id/diagrams', optionalAuth, (req: Request, res: Resp
   res.json({ diagrams: list });
 });
 
-app.get('/api/repositories/:id/diagrams/:type', optionalAuth, (req: Request, res: Response) => {
+app.get('/api/repositories/:id/diagrams/:type', optionalAuth, async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const type = String(req.params.type) as DiagramType;
   const user = getRequestUser(res);
@@ -1371,27 +1704,52 @@ app.get('/api/repositories/:id/diagrams/:type', optionalAuth, (req: Request, res
     res.status(404).json({ error: 'Repository analysis is not ready yet.' });
     return;
   }
-  const diagram = data.diagrams[type];
+  let diagram = Object.hasOwn(data.diagrams, type) ? data.diagrams[type] : undefined;
   if (!diagram) {
     res.status(404).json({ error: `Unknown diagram type "${type}".` });
     return;
   }
+  const needsRoutingUpgrade =
+    diagram.available &&
+    ((diagram.type !== 'sequence' && diagram.edges.some((e) => !e.waypoints)) ||
+      !diagram.mermaidCode);
+  if (needsRoutingUpgrade) {
+    diagram = await applyElkLayout(diagram);
+    data.diagrams[type] = diagram;
+  }
   res.json({ diagram });
+});
+
+app.get('/api/repositories/:id/diagrams/system_architecture/modules/:moduleId', optionalAuth, async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const moduleId = String(req.params.moduleId);
+  const user = getRequestUser(res);
+  const data = getAnalyzedRepo(id, user?.id);
+  if (!data) {
+    res.status(404).json({ error: 'Repository analysis is not ready yet.' });
+    return;
+  }
+  const drilldown = await buildModuleDrilldownDiagram(id, moduleId, data.analysis, data.graph);
+  if (!drilldown) {
+    res.status(404).json({ error: 'Module not found in repository graph.' });
+    return;
+  }
+  res.json({ diagram: drilldown });
 });
 
 app.get('/api/repositories/:id/diagrams/:type/nodes/:nodeId', optionalAuth, (req: Request, res: Response) => {
   const id = String(req.params.id);
   const type = String(req.params.type) as DiagramType;
-  const nodeId = decodeURIComponent(String(req.params.nodeId));
+  const nodeId = String(req.params.nodeId);
   const user = getRequestUser(res);
   const data = getAnalyzedRepo(id, user?.id);
   if (!data) {
     res.status(404).json({ error: 'Repository analysis is not ready yet.' });
     return;
   }
-  const diagram = data.diagrams[type];
+  const diagram = Object.hasOwn(data.diagrams, type) ? data.diagrams[type] : undefined;
   const node = diagram?.nodes.find((n) => n.id === nodeId || n.graphNodeId === nodeId);
-  if (!node) {
+  if (!diagram || !node) {
     res.status(404).json({ error: 'Node not found in diagram.' });
     return;
   }
@@ -1579,7 +1937,7 @@ app.delete('/api/chats/:chatId', requireAuth, (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-app.delete('/api/chats', requireAuth, (req: Request, res: Response) => {
+app.delete('/api/chats', requireAuth, (_req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   res.json({ deleted: clearChats(user.id) });
 });
@@ -1640,38 +1998,41 @@ app.get('/api/chats/:chatId/export', requireAuth, (req: Request, res: Response) 
   });
 });
 
-app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: Response) => {
+async function prepareChatMessageTurn(req: Request, res: Response) {
   const user = getRequestUser(res)!;
   const chatId = String(req.params.chatId);
   const chat = getChat(user.id, chatId);
   if (!chat) {
     res.status(404).json({ error: 'Chat not found.' });
-    return;
+    return null;
   }
   const body = req.body as Record<string, unknown> | null;
   if (body && 'history' in body) {
     res.status(400).json({ error: 'Chat history is loaded by the server and must not be sent by the client.' });
-    return;
+    return null;
   }
   const question = typeof body?.question === 'string' ? body.question.trim() : '';
   const contextLabel = typeof body?.contextLabel === 'string' ? body.contextLabel.trim() : '';
   const parsedContext = chatContextSchema.safeParse(body?.context ?? {});
   if (!question || question.length > 20000 || contextLabel.length > 500 || !parsedContext.success) {
     res.status(400).json({ error: 'Enter a valid question and chat context.' });
-    return;
+    return null;
   }
   const data = getAnalyzedRepo(chat.repositoryId, user.id);
   if (!data) {
     res.status(404).json({ error: 'Repository is not analyzed yet. Wait for analysis to finish before asking questions.' });
-    return;
+    return null;
   }
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
   const modelOverride = userGeminiKey?.model ?? undefined;
-  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
-    res.status(429).json({ error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.' });
-    return;
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key before using chat.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
+    return null;
   }
 
   const history = getChatPromptHistory(
@@ -1680,41 +2041,65 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
     config.chatHistoryMaxMessages,
     config.chatHistoryMaxChars
   );
-  const userMessageCreatedAt = Date.now();
+
+  return {
+    user,
+    chatId,
+    question,
+    contextLabel,
+    context: parsedContext.data as ChatContext,
+    data,
+    apiKeyOverride,
+    modelOverride,
+    history,
+    userMessageCreatedAt: Date.now(),
+  };
+}
+
+function finalizeChatExchange(
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareChatMessageTurn>>>,
+  result: Awaited<ReturnType<typeof generateGroundedExplanation>>
+) {
+  if (prepared.apiKeyOverride) {
+    markUserApiKeyUsed(prepared.user.id, 'gemini', Date.now());
+    if (result.modelUsed && result.modelUsed !== prepared.modelOverride) {
+      updateUserApiKeyModel(prepared.user.id, 'gemini', result.modelUsed);
+    }
+  }
+  return saveChatExchange(
+    prepared.user.id,
+    prepared.chatId,
+    {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: prepared.question,
+      contextLabel: prepared.contextLabel || undefined,
+      createdAt: prepared.userMessageCreatedAt,
+    },
+    {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: result.answer,
+      citations: result.citations,
+      confidence: result.confidenceSummary,
+      createdAt: Date.now(),
+    }
+  );
+}
+
+app.post('/api/chats/:chatId/messages', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
+  const prepared = await prepareChatMessageTurn(req, res);
+  if (!prepared) return;
 
   try {
     const result = await generateGroundedExplanation(
-      data,
-      question,
-      parsedContext.data as ChatContext,
-      history,
-      { apiKeyOverride, modelOverride }
+      prepared.data,
+      prepared.question,
+      prepared.context,
+      prepared.history,
+      { apiKeyOverride: prepared.apiKeyOverride, modelOverride: prepared.modelOverride }
     );
-    if (apiKeyOverride) {
-      markUserApiKeyUsed(user.id, 'gemini', Date.now());
-      if (result.modelUsed && result.modelUsed !== modelOverride) {
-        updateUserApiKeyModel(user.id, 'gemini', result.modelUsed);
-      }
-    }
-    const saved = saveChatExchange(
-      user.id,
-      chatId,
-      {
-        id: crypto.randomUUID(),
-        role: 'user',
-        content: question,
-        contextLabel: contextLabel || undefined,
-        createdAt: userMessageCreatedAt,
-      },
-      {
-        id: crypto.randomUUID(),
-        role: 'assistant',
-        content: result.answer,
-        citations: result.citations,
-        confidence: result.confidenceSummary,
-        createdAt: Date.now(),
-      }
-    );
+    const saved = finalizeChatExchange(prepared, result);
     if (!saved) {
       res.status(409).json({ error: 'Chat was deleted before the answer could be saved.' });
       return;
@@ -1728,7 +2113,7 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
       assistantMessage: serializeChatMessage(saved.assistantMessage),
     });
   } catch (err) {
-    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    refundServerKeyRequest(prepared.user.id, Boolean(prepared.apiKeyOverride));
     const message = err instanceof Error ? err.message : 'Failed to generate explanation.';
     const status =
       message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
@@ -1738,7 +2123,491 @@ app.post('/api/chats/:chatId/messages', requireAuth, async (req: Request, res: R
   }
 });
 
-app.post('/api/tts', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/chats/:chatId/messages/stream', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
+  const prepared = await prepareChatMessageTurn(req, res);
+  if (!prepared) return;
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  req.on('close', () => {
+    clientClosed = true;
+  });
+
+  try {
+    const result = await generateGroundedExplanationStream(
+      prepared.data,
+      prepared.question,
+      prepared.context,
+      prepared.history,
+      (chunk) => {
+        if (!clientClosed) {
+          res.write(`event: delta\ndata: ${JSON.stringify({ text: chunk })}\n\n`);
+        }
+      },
+      { apiKeyOverride: prepared.apiKeyOverride, modelOverride: prepared.modelOverride }
+    );
+    const saved = finalizeChatExchange(prepared, result);
+    if (!saved) {
+      if (!clientClosed) {
+        res.write(`event: error\ndata: ${JSON.stringify({ error: 'Chat was deleted before the answer could be saved.' })}\n\n`);
+      }
+      res.end();
+      return;
+    }
+    if (!clientClosed) {
+      res.write(
+        `event: done\ndata: ${JSON.stringify({
+          answer: result.answer,
+          citations: result.citations,
+          confidenceSummary: result.confidenceSummary,
+          modelUsed: result.modelUsed,
+          userMessage: serializeChatMessage(saved.userMessage),
+          assistantMessage: serializeChatMessage(saved.assistantMessage),
+        })}\n\n`
+      );
+    }
+    res.end();
+  } catch (err) {
+    refundServerKeyRequest(prepared.user.id, Boolean(prepared.apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Failed to generate explanation.';
+    if (!clientClosed) {
+      res.write(`event: error\ndata: ${JSON.stringify({ error: message })}\n\n`);
+    }
+    res.end();
+  }
+});
+
+// Stateless Interview Q&A Bank answer generation: zero server-side persistence on the free plan.
+// shortcut: free Q&A sessions are ephemeral in client memory; add DB persistence gated on subscription tier when Premium launches.
+app.post('/api/repositories/:id/interview-qa/answer', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const repositoryId = String(req.params.id);
+  const body = req.body as Record<string, unknown> | null;
+  const question = typeof body?.question === 'string' ? body.question.trim() : '';
+  const parsedContext = chatContextSchema.safeParse(body?.context ?? {});
+  if (!question || question.length > 4000 || !parsedContext.success) {
+    res.status(400).json({ error: 'Enter a valid interview question and context.' });
+    return;
+  }
+
+  const data = getAnalyzedRepo(repositoryId, user.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready yet. Wait for analysis to finish.' });
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to generate interview answers.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
+    return;
+  }
+
+  try {
+    const result = await generateGroundedExplanation(
+      data,
+      question,
+      parsedContext.data as ChatContext,
+      [],
+      { apiKeyOverride, modelOverride }
+    );
+    markUserApiKeyUsed(user.id, 'gemini', Date.now());
+    if (result.modelUsed && result.modelUsed !== modelOverride) {
+      updateUserApiKeyModel(user.id, 'gemini', result.modelUsed);
+    }
+    res.json({
+      answer: result.answer,
+      citations: result.citations,
+      confidenceSummary: result.confidenceSummary,
+      modelUsed: result.modelUsed,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to generate interview answer.';
+    res.status(500).json({ error: message });
+  }
+});
+
+const INTERVIEW_FOCUSES = new Set<InterviewFocus>([
+  ...MOCK_INTERVIEW_FOCUS_OPTIONS.map((opt) => opt.value),
+  'architecture',
+  'scaling',
+  'walkthrough',
+]);
+const INTERVIEW_LEVELS = new Set<InterviewLevel>(['junior', 'mid', 'senior']);
+
+app.get('/api/repositories/:id/interviews', requireAuth, (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const repositoryId = String(req.params.id);
+  if (!getRepositoryRecord(repositoryId, user.id)) {
+    res.status(404).json({ error: 'Repository not found.' });
+    return;
+  }
+  res.json({ sessions: listInterviewSessionsForRepository(user.id, repositoryId) });
+});
+
+app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const body = req.body as {
+    repositoryId?: string;
+    focus?: string;
+    level?: string;
+    maxQuestions?: number;
+  };
+  const repositoryId = typeof body.repositoryId === 'string' ? body.repositoryId.trim() : '';
+  const focus: InterviewFocus = INTERVIEW_FOCUSES.has(body.focus as InterviewFocus)
+    ? (body.focus as InterviewFocus)
+    : 'mixed';
+  const level: InterviewLevel = INTERVIEW_LEVELS.has(body.level as InterviewLevel)
+    ? (body.level as InterviewLevel)
+    : 'mid';
+  const maxQuestions = Math.min(8, Math.max(3, Math.floor(Number(body.maxQuestions) || 5)));
+
+  const repo = getAnalyzedRepo(repositoryId, user.id);
+  if (!repo || repo.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready for an interview yet.' });
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to run mock interviews.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
+    return;
+  }
+
+  try {
+    const turn = await generateInterviewTurn(
+      repo,
+      { focus, level, questionNumber: 1, maxQuestions, history: [] },
+      { apiKeyOverride, modelOverride }
+    );
+    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+
+    const now = Date.now();
+    const focusLabel = formatInterviewFocusLabel(focus);
+    const levelLabel = level.charAt(0).toUpperCase() + level.slice(1);
+    const chat = createChat({
+      id: `chat_${crypto.randomUUID()}`,
+      userId: user.id,
+      repositoryId,
+      title: `Interview · ${focusLabel} (${levelLabel})`,
+      now,
+    });
+    const session = createInterviewSession({
+      id: `int_${crypto.randomUUID()}`,
+      chatId: chat.id,
+      userId: user.id,
+      repositoryId,
+      focus,
+      level,
+      maxQuestions,
+      questionsAsked: 1,
+      focusFiles: turn.focusFiles,
+      now,
+    });
+    const openingRecord = saveChatMessage(user.id, chat.id, {
+      id: `msg_${crypto.randomUUID()}`,
+      role: 'assistant',
+      content: turn.answer,
+      contextLabel: `Interview Q1/${maxQuestions} · ${focusLabel}`,
+      citations: turn.citations,
+      confidence: turn.confidenceSummary,
+      createdAt: now,
+    });
+
+    res.status(201).json({
+      chat,
+      session,
+      openingMessage: openingRecord ? serializeChatMessage(openingRecord) : undefined,
+      modelUsed: turn.modelUsed,
+    });
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to start interview session.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/chats/:chatId/interview', requireAuth, (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const chatId = String(req.params.chatId);
+  const chat = getChat(user.id, chatId);
+  if (!chat) {
+    res.status(404).json({ error: 'Chat not found.' });
+    return;
+  }
+  const session = getInterviewSessionByChatId(user.id, chatId) ?? null;
+  res.json({ session });
+});
+
+app.post('/api/interviews/:chatId/answer', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const chatId = String(req.params.chatId);
+  const { answer } = req.body as { answer?: string };
+  if (!answer || typeof answer !== 'string' || !answer.trim()) {
+    res.status(400).json({ error: 'Answer text is required.' });
+    return;
+  }
+  const trimmedAnswer = answer.trim().slice(0, 6000);
+  const session = getInterviewSessionByChatId(user.id, chatId);
+  if (!session) {
+    res.status(404).json({ error: 'Interview session not found.' });
+    return;
+  }
+  if (session.status === 'completed') {
+    res.status(409).json({ error: 'This interview session is already completed.' });
+    return;
+  }
+  if (session.questionsAsked > session.maxQuestions) {
+    res.status(409).json({ error: 'All interview questions have been answered. Click End & Grade to view your scorecard.' });
+    return;
+  }
+  const repo = getAnalyzedRepo(session.repositoryId, user.id);
+  if (!repo || repo.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready.' });
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to run mock interviews.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
+    return;
+  }
+
+  const nextQuestionNumber = session.questionsAsked + 1;
+  const history = getChatPromptHistory(user.id, chatId, 10, 8000) ?? [];
+
+  try {
+    const turn = await generateInterviewTurn(
+      repo,
+      {
+        focus: session.focus,
+        level: session.level,
+        questionNumber: nextQuestionNumber,
+        maxQuestions: session.maxQuestions,
+        focusFiles: session.focusFiles,
+        history,
+        userAnswer: trimmedAnswer,
+      },
+      { apiKeyOverride, modelOverride }
+    );
+    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+
+    const now = Date.now();
+    const label =
+      nextQuestionNumber > session.maxQuestions
+        ? 'Interview Complete · Ready to Grade'
+        : `Interview Q${nextQuestionNumber}/${session.maxQuestions}`;
+    const saved = saveChatExchange(
+      user.id,
+      chatId,
+      {
+        id: `msg_${crypto.randomUUID()}`,
+        role: 'user',
+        content: trimmedAnswer,
+        contextLabel: `Answer to Q${session.questionsAsked}`,
+        createdAt: now,
+      },
+      {
+        id: `msg_${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: turn.answer,
+        contextLabel: label,
+        citations: turn.citations,
+        confidence: turn.confidenceSummary,
+        createdAt: now + 1,
+      }
+    );
+    const updatedSession =
+      updateInterviewSessionProgress(
+        user.id,
+        chatId,
+        nextQuestionNumber,
+        now + 1
+      ) ?? session;
+
+    res.json({
+      session: updatedSession,
+      readyToGrade: nextQuestionNumber > session.maxQuestions,
+      userMessage: saved ? serializeChatMessage(saved.userMessage) : undefined,
+      assistantMessage: saved ? serializeChatMessage(saved.assistantMessage) : undefined,
+      modelUsed: turn.modelUsed,
+    });
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to process interview answer.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/interviews/:chatId/grade', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
+  const user = getRequestUser(res)!;
+  const chatId = String(req.params.chatId);
+  const session = getInterviewSessionByChatId(user.id, chatId);
+  if (!session) {
+    res.status(404).json({ error: 'Interview session not found.' });
+    return;
+  }
+  if (session.status === 'completed' && session.scorecard) {
+    res.json({ session, scorecard: session.scorecard });
+    return;
+  }
+  const repo = getAnalyzedRepo(session.repositoryId, user.id);
+  if (!repo || repo.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository is not ready.' });
+    return;
+  }
+
+  const history = getChatPromptHistory(user.id, chatId, 16, 12000) ?? [];
+  const answeredCount = history.filter((m) => m.role === 'user' && m.content.trim().length > 0).length;
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (answeredCount > 0 && !apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to run mock interviews.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
+    return;
+  }
+
+  try {
+    const { scorecard, modelUsed } = await generateInterviewScorecard(
+      repo,
+      {
+        focus: session.focus,
+        level: session.level,
+        focusFiles: session.focusFiles,
+        maxQuestions: session.maxQuestions,
+        history,
+      },
+      { apiKeyOverride, modelOverride }
+    );
+    if (answeredCount > 0 && apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+    const completed = completeInterviewSession(user.id, chatId, scorecard, Date.now()) ?? {
+      ...session,
+      status: 'completed' as const,
+      scorecard,
+    };
+    res.json({ session: completed, scorecard, modelUsed });
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to grade interview session.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/repositories/:id/wiki', optionalAuth, (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const user = getRequestUser(res);
+  const data = getAnalyzedRepo(id, user?.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository analysis is not ready.' });
+    return;
+  }
+  res.json({ chapters: buildWikiToc(data) });
+});
+
+app.get('/api/repositories/:id/wiki/:chapterId', optionalAuth, (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const chapterId = String(req.params.chapterId);
+  const user = getRequestUser(res);
+  const data = getAnalyzedRepo(id, user?.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository analysis is not ready.' });
+    return;
+  }
+  const result = getWikiChapter(data, chapterId);
+  if (!result) {
+    res.status(404).json({ error: 'Wiki chapter not found.' });
+    return;
+  }
+  res.json(result);
+});
+
+app.post('/api/repositories/:id/wiki/:chapterId/generate', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const chapterId = String(req.params.chapterId);
+  const user = getRequestUser(res)!;
+  const data = getAnalyzedRepo(id, user.id);
+  if (!data || data.record.stage !== 'ready') {
+    res.status(404).json({ error: 'Repository analysis is not ready.' });
+    return;
+  }
+
+  const existing = getWikiChapter(data, chapterId);
+  if (!existing) {
+    res.status(404).json({ error: 'Wiki chapter not found.' });
+    return;
+  }
+  if (existing.page.generatedBy === 'gemini') {
+    res.json(existing);
+    return;
+  }
+
+  const userGeminiKey = getUserApiKey(user.id, 'gemini');
+  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const modelOverride = userGeminiKey?.model ?? undefined;
+  if (!apiKeyOverride) {
+    res.status(503).json({
+      error: 'Add your Google Gemini API key to generate AI Code Wiki deep dives.',
+      code: 'GEMINI_KEY_REQUIRED',
+    });
+    return;
+  }
+
+  try {
+    const generated = await generateAiWikiChapter(data, chapterId, { apiKeyOverride, modelOverride });
+    if (!generated) {
+      refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+      res.status(404).json({ error: 'Wiki chapter not found.' });
+      return;
+    }
+    if (apiKeyOverride) markUserApiKeyUsed(user.id, 'gemini', Date.now());
+    res.json(generated);
+  } catch (err) {
+    refundServerKeyRequest(user.id, Boolean(apiKeyOverride));
+    const message = err instanceof Error ? err.message : 'Unable to generate AI wiki chapter.';
+    const status =
+      message.includes('GEMINI_API_KEY') || message.includes('Server Gemini key use is disabled')
+        ? 503
+        : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/tts', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const { text } = req.body as { text?: string };
   if (!text || typeof text !== 'string' || !text.trim()) {

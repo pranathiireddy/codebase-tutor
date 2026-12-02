@@ -24,11 +24,17 @@ interface AppContextValue {
   preferences: WorkspacePreferences;
   updatePreferences: (partial: Partial<WorkspacePreferences>) => void;
   preferencesError: string | null;
+  appTheme: 'light' | 'dark';
+  setAppTheme: (theme: 'light' | 'dark') => void;
+  codeTheme: 'light' | 'dark';
+  setCodeTheme: (theme: 'light' | 'dark') => void;
   credentialStatus: CredentialStatus;
   setCredentialStatus: (status: CredentialStatus) => void;
 }
 
 const SESSION_CREDS_KEY = 'codebase_tutor_session_creds_v1';
+const APP_THEME_KEY = 'plupus_app_theme';
+const CODE_THEME_KEY = 'plupus_code_viewer_theme';
 
 const DEFAULT_PREFERENCES: WorkspacePreferences = {
   editorFontSize: 13,
@@ -45,6 +51,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [preferences, setPreferences] = useState<WorkspacePreferences>(DEFAULT_PREFERENCES);
   const [preferencesOwner, setPreferencesOwner] = useState<string | null>(null);
   const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const [appTheme, setAppThemeState] = useState<'light' | 'dark'>(() => {
+    try {
+      return window.localStorage.getItem(APP_THEME_KEY) === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const [codeTheme, setCodeThemeState] = useState<'light' | 'dark'>(() => {
+    try {
+      return window.localStorage.getItem(CODE_THEME_KEY) === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [credentialStatus, setCredentialStatus] = useState<CredentialStatus>({
     geminiVerified: null,
     githubVerified: null,
@@ -158,6 +178,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setPreferences((prev) => ({ ...prev, ...partial }));
   }, []);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', appTheme === 'dark');
+    document.documentElement.dataset.theme = appTheme;
+  }, [appTheme]);
+
+  const setAppTheme = useCallback((theme: 'light' | 'dark') => {
+    const root = document.documentElement;
+    root.classList.add('theme-switching');
+    root.classList.toggle('dark', theme === 'dark');
+    root.dataset.theme = theme;
+    void root.offsetHeight;
+    setAppThemeState(theme);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        root.classList.remove('theme-switching');
+      });
+    });
+    try {
+      window.localStorage.setItem(APP_THEME_KEY, theme);
+    } catch {
+      // Storage may be unavailable in restricted browser contexts.
+    }
+  }, []);
+
+  const setCodeTheme = useCallback((theme: 'light' | 'dark') => {
+    setCodeThemeState(theme);
+    try {
+      window.localStorage.setItem(CODE_THEME_KEY, theme);
+    } catch {
+      // Storage may be unavailable in restricted browser contexts.
+    }
+  }, []);
+
   return (
     <AppContext.Provider
       value={{
@@ -168,6 +221,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         preferences,
         updatePreferences,
         preferencesError,
+        appTheme,
+        setAppTheme,
+        codeTheme,
+        setCodeTheme,
         credentialStatus,
         setCredentialStatus,
       }}

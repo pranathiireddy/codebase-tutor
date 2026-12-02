@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   AlertCircle,
@@ -8,20 +8,33 @@ import {
   KeyRound,
   GitBranch,
   Loader2,
+  LogOut,
+  Monitor,
   ShieldCheck,
   Trash2,
   ArrowRight,
 } from 'lucide-react';
 import { TopNav } from '../components/TopNav';
+import { ThemedSelect } from '../components/ThemedSelect';
 import { useApp } from '../context/AppContext';
 import type { DiagramType } from '../types/codebase';
 import { apiFetch, safeJson } from '../utils/api';
+
+interface GeminiQuotaInfo {
+  keySource: 'user' | 'server' | 'none';
+  status: 'ok' | 'exhausted' | 'rejected' | 'unknown' | 'unconfigured';
+  message?: string;
+  updatedAt?: number;
+  serverDailyUsed: number;
+  serverDailyCap: number;
+}
 
 interface ServerKeyStatus {
   encryptionConfigured?: boolean;
   hasServerGeminiKey: boolean;
   serverGeminiRejected?: boolean;
   hasServerGithubToken: boolean;
+  geminiQuota?: GeminiQuotaInfo;
 }
 
 interface VerifyResponse {
@@ -53,6 +66,16 @@ interface GitHubSettingsStatus {
   installations: Array<{ installationId: string; accountLogin: string }>;
 }
 
+interface ActiveSessionItem {
+  idHash: string;
+  createdAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  ip: string | null;
+  userAgent: string | null;
+  current: boolean;
+}
+
 const PRESET_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
@@ -63,11 +86,18 @@ const PRESET_MODELS = [
 
 export function SettingsPage() {
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const {
     preferences,
     updatePreferences,
     preferencesError,
+    appTheme,
+    setAppTheme,
+    codeTheme,
+    setCodeTheme,
     user,
+    setSession,
+    logout,
     credentialStatus,
     setCredentialStatus,
   } = useApp();
@@ -88,6 +118,8 @@ export function SettingsPage() {
   const [savedKeys, setSavedKeys] = useState<SavedApiKey[]>([]);
   const [keysLoading, setKeysLoading] = useState(true);
   const [serverStatus, setServerStatus] = useState<ServerKeyStatus | null>(null);
+  const [checkingQuota, setCheckingQuota] = useState(false);
+  const [quotaCheckNote, setQuotaCheckNote] = useState<string | null>(null);
   const [githubSettings, setGithubSettings] = useState<GitHubSettingsStatus | null>(null);
   const [githubSettingsError, setGithubSettingsError] = useState<string | null>(null);
   const [githubActionError, setGithubActionError] = useState<string | null>(null);
@@ -97,6 +129,42 @@ export function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [sessions, setSessions] = useState<ActiveSessionItem[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionBusyId, setSessionBusyId] = useState<string | null>(null);
+  const [revokingAllSessions, setRevokingAllSessions] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+
+  const handleCheckGeminiQuota = async () => {
+    setCheckingQuota(true);
+    setQuotaCheckNote(null);
+    try {
+      const res = await apiFetch('/api/settings/gemini/quota-check', { method: 'POST' });
+      const data = await safeJson<{
+        valid?: boolean;
+        model?: string;
+        error?: string;
+        geminiQuota?: GeminiQuotaInfo;
+      }>(res);
+      if (data.geminiQuota) {
+        setServerStatus((prev) => (prev ? { ...prev, geminiQuota: data.geminiQuota } : prev));
+      }
+      if (data.valid) {
+        setQuotaCheckNote(`Credits/quota active (${data.model ?? 'Gemini'}).`);
+      } else {
+        setQuotaCheckNote(data.error || 'Gemini quota check failed.');
+      }
+    } catch (error) {
+      setQuotaCheckNote(error instanceof Error ? error.message : 'Unable to check Gemini quota.');
+    } finally {
+      setCheckingQuota(false);
+    }
+  };
 
   const loadSavedKeys = async () => {
     const res = await apiFetch('/api/settings/keys');
@@ -172,6 +240,31 @@ export function SettingsPage() {
       }
     }
     void loadGitHubSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadSessions() {
+      try {
+        const res = await apiFetch('/api/auth/sessions');
+        const data = await safeJson<{ sessions?: ActiveSessionItem[]; error?: string }>(res);
+        if (!res.ok) throw new Error(data.error || 'Unable to load active sessions.');
+        if (!cancelled) {
+          setSessions(data.sessions ?? []);
+          setSessionsError(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setSessionsError(error instanceof Error ? error.message : 'Unable to load active sessions.');
+        }
+      } finally {
+        if (!cancelled) setSessionsLoading(false);
+      }
+    }
+    void loadSessions();
     return () => {
       cancelled = true;
     };
@@ -491,23 +584,84 @@ export function SettingsPage() {
     }
   };
 
+  const handleRevokeSession = async (sessionId: string) => {
+    setSessionBusyId(sessionId);
+    setSessionsError(null);
+    try {
+      const target = sessions.find((s) => s.idHash === sessionId);
+      const res = await apiFetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      });
+      const data = await safeJson<{ error?: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'Unable to revoke session.');
+      if (target?.current) {
+        setSession(null);
+        return;
+      }
+      setSessions((prev) => prev.filter((s) => s.idHash !== sessionId));
+    } catch (error) {
+      setSessionsError(error instanceof Error ? error.message : 'Unable to revoke session.');
+    } finally {
+      setSessionBusyId(null);
+    }
+  };
+
+  const handleLogoutEverywhere = async () => {
+    setRevokingAllSessions(true);
+    setSessionsError(null);
+    try {
+      const res = await apiFetch('/api/auth/logout-everywhere', { method: 'POST' });
+      const data = await safeJson<{ error?: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'Unable to sign out all sessions.');
+      setSession(null);
+    } catch (error) {
+      setSessionsError(error instanceof Error ? error.message : 'Unable to sign out all sessions.');
+      setRevokingAllSessions(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    await logout();
+    navigate('/', { replace: true });
+  };
+
+  const handleDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (deleteConfirmText.trim() !== 'DELETE') {
+      setDeleteAccountError('Type DELETE to confirm account deletion.');
+      return;
+    }
+    setDeletingAccount(true);
+    setDeleteAccountError(null);
+    try {
+      const res = await apiFetch('/api/auth/account', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      const data = await safeJson<{ error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to delete account.');
+      }
+      setSession(null);
+      navigate('/', { replace: true });
+    } catch (error) {
+      setDeleteAccountError(error instanceof Error ? error.message : 'Unable to delete account.');
+      setDeletingAccount(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#0B0D10] text-[#E6E9EF]">
       <TopNav />
-      <main className="mx-auto max-w-2xl px-6 py-14 space-y-8">
+      <main className="mx-auto max-w-2xl px-6 pt-6 pb-10 space-y-4">
         <header className="border-b border-[#232832] pb-5">
           <h1 className="text-2xl font-bold text-[#F9FAFB]">Workspace Settings</h1>
           <p className="mt-1 text-xs text-[#9CA3AF]">
             Manage encrypted server-side API keys, code viewer typography, and analysis cache.
           </p>
         </header>
-
-        {user && (
-          <section className="rounded-lg border border-[#232832] bg-[#111419] p-4 text-xs space-y-1">
-            <div className="font-semibold text-[#F3F4F6]">{user.name}</div>
-            <div className="text-[#9CA3AF]">{user.email} · {user.role}</div>
-          </section>
-        )}
 
         <section className="space-y-5 rounded-xl border border-[#232832] bg-[#111419] p-6">
           <div className="border-b border-[#232832] pb-4">
@@ -704,67 +858,6 @@ export function SettingsPage() {
             </div>
           </div>
 
-          <div className="flex items-start gap-2.5 rounded-lg border border-[#232832] bg-[#0B0D10] px-3.5 py-2.5 text-[11px] text-[#9CA3AF]">
-            <ShieldCheck className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
-            <div>
-              Saved credentials are encrypted and used only by the server for requests on your behalf.
-              {serverStatus && (
-                <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-[#6B7280]">
-                  <span>
-                    Server Gemini fallback:{' '}
-                    <span
-                      className={
-                        serverStatus.hasServerGeminiKey
-                          ? 'text-emerald-400'
-                          : 'text-amber-400'
-                      }
-                    >
-                      {serverStatus.serverGeminiRejected
-                        ? 'Restricted (enter your own key below)'
-                        : serverStatus.hasServerGeminiKey
-                          ? 'Configured'
-                          : 'Not set'}
-                    </span>
-                  </span>
-                  <span>
-                    Server GitHub token:{' '}
-                    <span className={serverStatus.hasServerGithubToken ? 'text-emerald-400' : 'text-[#9CA3AF]'}>
-                      {serverStatus.hasServerGithubToken ? 'Configured' : 'Public only (60 req/hr)'}
-                    </span>
-                  </span>
-                  {serverStatus.encryptionConfigured === false && (
-                    <span className="text-rose-400">
-                      APP_ENCRYPTION_KEY is not set; saving credentials is disabled.
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3 text-[11px] text-[#9CA3AF]">
-            <div className="mb-2 font-medium text-[#D1D5DB]">
-              {keysLoading ? 'Loading saved credentials...' : 'Saved credentials'}
-            </div>
-            {!keysLoading && savedKeys.length === 0 && <div>No custom credentials saved.</div>}
-            <div className="space-y-1">
-              {savedKeys.map((key) => (
-                <div key={key.provider} className="flex items-center justify-between gap-3">
-                  <span>
-                    {key.provider === 'github_owner'
-                      ? 'Default GitHub owner'
-                      : key.provider === 'github'
-                        ? 'GitHub token'
-                        : 'Gemini key'}
-                  </span>
-                  <span className="font-mono text-[#D1D5DB]">
-                    ...{key.last4}{key.provider === 'gemini' && key.model ? ` · ${key.model}` : ''}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
           <form onSubmit={handleSaveAndVerify} className="space-y-5">
             {/* Gemini Key & Model */}
             <div className="space-y-3">
@@ -818,22 +911,22 @@ export function SettingsPage() {
                   <label htmlFor="gemini-model" className="block text-xs font-medium text-[#D1D5DB] mb-1">
                     Gemini Model
                   </label>
-                  <select
+                  <ThemedSelect
                     id="gemini-model"
+                    ariaLabel="Gemini Model"
                     value={modelPreset}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setModelPreset(next);
-                    }}
-                    className="w-full rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 font-mono text-xs text-[#E6E9EF] focus:border-sky-500 focus:outline-none"
-                  >
-                    <option value="gemini-4-hydrogen">gemini-4-hydrogen (Default)</option>
-                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
-                    <option value="gemini-2.5-flash">gemini-2.5-flash (Public API key)</option>
-                    <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Public API key)</option>
-                    <option value="gemini-2.5-pro">gemini-2.5-pro (Public API key)</option>
-                    <option value="custom">Custom model ID...</option>
-                  </select>
+                    onChange={setModelPreset}
+                    options={[
+                      { value: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen (Default)' },
+                      { value: 'gemini-3.1-flash-lite', label: 'gemini-3.1-flash-lite' },
+                      { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Public API key)' },
+                      { value: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite (Public API key)' },
+                      { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro (Public API key)' },
+                      { value: 'custom', label: 'Custom model ID...' },
+                    ]}
+                    className="w-full"
+                    buttonClassName="px-3 py-1.5 font-mono text-xs"
+                  />
                 </div>
                 {modelPreset === 'custom' && (
                   <div>
@@ -969,28 +1062,204 @@ export function SettingsPage() {
               </button>
             </div>
           </form>
+
+          <div className="flex items-start gap-2.5 rounded-lg border border-[#232832] bg-[#0B0D10] px-3.5 py-2.5 text-[11px] text-[#9CA3AF]">
+            <ShieldCheck className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
+            <div>
+              Saved credentials are encrypted and used only by the server for requests on your behalf.
+              {serverStatus && (
+                <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-[#6B7280]">
+                  <span>
+                    Server Gemini fallback:{' '}
+                    <span
+                      className={
+                        serverStatus.hasServerGeminiKey
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'
+                      }
+                    >
+                      {serverStatus.serverGeminiRejected
+                        ? 'Restricted (enter your own key below)'
+                        : serverStatus.hasServerGeminiKey
+                          ? 'Configured'
+                          : 'Not set'}
+                    </span>
+                  </span>
+                  <span>
+                    Server GitHub token:{' '}
+                    <span className={serverStatus.hasServerGithubToken ? 'text-emerald-400' : 'text-[#9CA3AF]'}>
+                      {serverStatus.hasServerGithubToken ? 'Configured' : 'Public only (60 req/hr)'}
+                    </span>
+                  </span>
+                  {serverStatus.encryptionConfigured === false && (
+                    <span className="text-rose-400">
+                      APP_ENCRYPTION_KEY is not set; saving credentials is disabled.
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {serverStatus?.geminiQuota && (
+            <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-[#F3F4F6]">Gemini Credits &amp; Quota Status</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      serverStatus.geminiQuota.status === 'ok'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                        : serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+                          : 'border-[#232832] bg-[#161A21] text-[#9CA3AF]'
+                    }`}
+                  >
+                    {serverStatus.geminiQuota.status === 'ok'
+                      ? 'Active'
+                      : serverStatus.geminiQuota.status === 'exhausted'
+                        ? 'Out of Credits / Quota Exhausted (429)'
+                        : serverStatus.geminiQuota.status === 'rejected'
+                          ? 'Key Rejected'
+                          : serverStatus.geminiQuota.status === 'unconfigured'
+                            ? 'Not Configured'
+                            : 'Not Checked Yet'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={checkingQuota}
+                    onClick={() => void handleCheckGeminiQuota()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-2.5 py-1 text-[11px] font-medium text-[#E6E9EF] hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-50 cursor-pointer"
+                  >
+                    {checkingQuota && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>{checkingQuota ? 'Checking...' : 'Check Credits / Quota'}</span>
+                  </button>
+                  <a
+                    href="https://aistudio.google.com/usage"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] text-sky-400 underline underline-offset-2 hover:text-sky-300"
+                  >
+                    AI Studio Usage
+                  </a>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9CA3AF]">
+                <span>
+                  Active key:{' '}
+                  <strong className="text-[#D1D5DB]">
+                    {serverStatus.geminiQuota.keySource === 'user'
+                      ? 'Your Personal Gemini Key'
+                      : serverStatus.geminiQuota.keySource === 'server'
+                        ? 'Server Shared Key'
+                        : 'None'}
+                  </strong>
+                </span>
+                {serverStatus.geminiQuota.keySource === 'server' && (
+                  <span className="font-mono tabular-nums">
+                    Daily server usage: {serverStatus.geminiQuota.serverDailyUsed}/{serverStatus.geminiQuota.serverDailyCap}
+                  </span>
+                )}
+              </div>
+
+              {(quotaCheckNote || serverStatus.geminiQuota.message) && (
+                <p
+                  className={`text-[11px] ${
+                    serverStatus.geminiQuota.status === 'exhausted' || serverStatus.geminiQuota.status === 'rejected'
+                      ? 'text-rose-300'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  {quotaCheckNote ?? serverStatus.geminiQuota.message}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="rounded-lg border border-[#232832] bg-[#0B0D10] p-3 text-[11px] text-[#9CA3AF]">
+            <div className="mb-2 font-medium text-[#D1D5DB]">
+              {keysLoading ? 'Loading saved credentials...' : 'Saved credentials'}
+            </div>
+            {!keysLoading && savedKeys.length === 0 && <div>No custom credentials saved.</div>}
+            <div className="space-y-1">
+              {savedKeys.map((key) => (
+                <div key={key.provider} className="flex items-center justify-between gap-3">
+                  <span>
+                    {key.provider === 'github_owner'
+                      ? 'Default GitHub owner'
+                      : key.provider === 'github'
+                        ? 'GitHub token'
+                        : 'Gemini key'}
+                  </span>
+                  <span className="font-mono text-[#D1D5DB]">
+                    ...{key.last4}{key.provider === 'gemini' && key.model ? ` · ${key.model}` : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </section>
 
         {/* Workspace Display & Cache Settings */}
         <section className="space-y-5 rounded-xl border border-[#232832] bg-[#111419] p-6">
           <div className="flex items-center justify-between gap-4">
             <div>
+              <div className="text-xs font-semibold text-[#F3F4F6]">App Theme</div>
+              <p className="text-[11px] text-[#9CA3AF]">Switch the entire Plupus interface between frosted light and dark glass.</p>
+            </div>
+            <ThemedSelect
+              ariaLabel="App Theme"
+              value={appTheme}
+              onChange={(val) => setAppTheme(val === 'dark' ? 'dark' : 'light')}
+              options={[
+                { value: 'light', label: 'Light (Icy Glass)' },
+                { value: 'dark', label: 'Dark (Black & Grey)' },
+              ]}
+              className="w-44 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
+            <div>
+              <div className="text-xs font-semibold text-[#F3F4F6]">Code Viewer Theme</div>
+              <p className="text-[11px] text-[#9CA3AF]">Switch the source code editor box between light and dark.</p>
+            </div>
+            <ThemedSelect
+              ariaLabel="Code Viewer Theme"
+              value={codeTheme}
+              onChange={(val) => setCodeTheme(val === 'dark' ? 'dark' : 'light')}
+              options={[
+                { value: 'light', label: 'Light (Icy)' },
+                { value: 'dark', label: 'Dark' },
+              ]}
+              className="w-36 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
+            <div>
               <label htmlFor="font-size" className="text-xs font-semibold text-[#F3F4F6]">
                 Code Viewer Font Size
               </label>
               <p className="text-[11px] text-[#9CA3AF]">Adjust monospace font size in the read-only Monaco viewer.</p>
             </div>
-            <select
+            <ThemedSelect
               id="font-size"
-              value={preferences.editorFontSize}
-              onChange={(e) => updatePreferences({ editorFontSize: Number(e.target.value) })}
-              className="rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 font-mono text-xs text-[#E6E9EF]"
-            >
-              <option value={12}>12 px</option>
-              <option value={13}>13 px</option>
-              <option value={14}>14 px</option>
-              <option value={15}>15 px</option>
-            </select>
+              ariaLabel="Code Viewer Font Size"
+              value={String(preferences.editorFontSize)}
+              onChange={(val) => updatePreferences({ editorFontSize: Number(val) })}
+              options={[12, 13, 14, 15].map((size) => ({ value: String(size), label: `${size} px` }))}
+              className="w-28 shrink-0"
+              buttonClassName="px-3 py-1.5 font-mono text-xs"
+              menuAlign="right"
+            />
           </div>
 
           <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
@@ -1000,19 +1269,23 @@ export function SettingsPage() {
               </label>
               <p className="text-[11px] text-[#9CA3AF]">Select which diagram opens first in the exploration panel.</p>
             </div>
-            <select
+            <ThemedSelect
               id="default-diagram"
+              ariaLabel="Default Diagram View"
               value={preferences.defaultDiagramType}
-              onChange={(e) => updatePreferences({ defaultDiagramType: e.target.value as DiagramType })}
-              className="rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 text-xs text-[#E6E9EF]"
-            >
-              <option value="system_architecture">System Architecture</option>
-              <option value="data_flow">Data Flow</option>
-              <option value="sequence">Sequence Diagrams</option>
-              <option value="cicd_pipeline">CI/CD Pipeline</option>
-              <option value="deployment">Deployment</option>
-              <option value="class_diagram">Class Diagrams</option>
-            </select>
+              onChange={(val) => updatePreferences({ defaultDiagramType: val as DiagramType })}
+              options={[
+                { value: 'system_architecture', label: 'System Architecture' },
+                { value: 'data_flow', label: 'Data Flow' },
+                { value: 'sequence', label: 'Sequence Diagrams' },
+                { value: 'cicd_pipeline', label: 'CI/CD Pipeline' },
+                { value: 'deployment', label: 'Deployment' },
+                { value: 'class_diagram', label: 'Class Diagrams' },
+              ]}
+              className="w-48 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
           </div>
 
           <div className="flex items-center justify-between gap-4 border-t border-[#232832] pt-5">
@@ -1042,21 +1315,25 @@ export function SettingsPage() {
                 Automatically delete your chats after this many days.
               </p>
             </div>
-            <select
+            <ThemedSelect
               id="chat-retention"
-              value={preferences.chatRetentionDays}
-              onChange={(e) => updatePreferences({ chatRetentionDays: Number(e.target.value) })}
-              className="rounded border border-[#232832] bg-[#0B0D10] px-3 py-1.5 text-xs text-[#E6E9EF]"
-            >
-              <option value={0}>Keep indefinitely</option>
-              <option value={7}>7 days</option>
-              <option value={30}>30 days</option>
-              <option value={90}>90 days</option>
-              <option value={180}>180 days</option>
-              <option value={365}>365 days</option>
-              <option value={730}>2 years</option>
-              <option value={3650}>10 years</option>
-            </select>
+              ariaLabel="Chat History Retention"
+              value={String(preferences.chatRetentionDays)}
+              onChange={(val) => updatePreferences({ chatRetentionDays: Number(val) })}
+              options={[
+                { value: '0', label: 'Keep indefinitely' },
+                { value: '7', label: '7 days' },
+                { value: '30', label: '30 days' },
+                { value: '90', label: '90 days' },
+                { value: '180', label: '180 days' },
+                { value: '365', label: '365 days' },
+                { value: '730', label: '2 years' },
+                { value: '3650', label: '10 years' },
+              ]}
+              className="w-44 shrink-0"
+              buttonClassName="px-3 py-1.5 text-xs"
+              menuAlign="right"
+            />
           </div>
           {preferencesError && (
             <p role="alert" className="border-t border-[#232832] pt-3 text-[11px] text-rose-300">
@@ -1081,6 +1358,156 @@ export function SettingsPage() {
               {clearing ? 'Clearing...' : 'Clear Cache'}
             </button>
           </div>
+        </section>
+
+        {/* Active Sessions */}
+        <section className="space-y-4 rounded-xl border border-[#232832] bg-[#111419] p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232832] pb-4">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-[#F3F4F6]">
+                <Monitor className="h-4 w-4 text-sky-400" />
+                <span>Active Sessions</span>
+              </h2>
+              <p className="mt-1 text-[11px] text-[#9CA3AF]">
+                Manage browsers currently signed in to your account.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={revokingAllSessions || sessions.length === 0}
+              onClick={() => void handleLogoutEverywhere()}
+              className="rounded border border-[#3B414D] px-3 py-1.5 text-xs font-medium text-[#D1D5DB] hover:border-rose-500 hover:text-rose-300 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {revokingAllSessions ? 'Signing out...' : 'Sign out everywhere'}
+            </button>
+          </div>
+
+          {sessionsError && (
+            <div role="alert" className="rounded border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+              {sessionsError}
+            </div>
+          )}
+
+          {sessionsLoading ? (
+            <div className="text-xs text-[#9CA3AF]">Loading active sessions...</div>
+          ) : sessions.length === 0 ? (
+            <div className="text-xs text-[#9CA3AF]">No active sessions found.</div>
+          ) : (
+            <div className="divide-y divide-[#232832] rounded-lg border border-[#232832] bg-[#0B0D10]">
+              {sessions.map((session) => (
+                <div key={session.idHash} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#E6E9EF]">
+                      <span className="truncate">{session.userAgent || 'Browser session'}</span>
+                      {session.current && (
+                        <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300 shrink-0">
+                          Current
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#9CA3AF]">
+                      {session.ip ? `${session.ip} · ` : ''}
+                      Last active {new Date(session.lastSeenAt).toLocaleString()}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sessionBusyId === session.idHash}
+                    onClick={() => void handleRevokeSession(session.idHash)}
+                    className="rounded border border-[#3B414D] px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:border-rose-500 hover:text-rose-300 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {sessionBusyId === session.idHash ? 'Revoking...' : session.current ? 'Sign out' : 'Revoke'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {user && (
+          <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#232832] bg-[#111419] p-4 text-xs">
+            <div className="space-y-1">
+              <div className="font-semibold text-[#F3F4F6]">{user.name}</div>
+              <div className="text-[#9CA3AF]">{user.email} · {user.role}</div>
+            </div>
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              className="inline-flex items-center gap-1.5 rounded border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5 text-sky-400" />
+              <span>{signingOut ? 'Signing out...' : 'Sign out'}</span>
+            </button>
+          </section>
+        )}
+
+        {/* Account Actions */}
+        <section className="space-y-4 rounded-xl border border-rose-500/30 bg-[#111419] p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F3F4F6]">Delete Account</h2>
+              <p className="mt-1 text-[11px] text-[#9CA3AF]">
+                Permanently remove your account, saved API keys, chats, and workspace progress.
+              </p>
+            </div>
+            {!showDeleteAccountConfirm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDeleteAccountConfirm(true);
+                  setDeleteConfirmText('');
+                  setDeleteAccountError(null);
+                }}
+                className="inline-flex items-center gap-1.5 rounded border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete account</span>
+              </button>
+            )}
+          </div>
+
+          {showDeleteAccountConfirm && (
+            <form onSubmit={handleDeleteAccount} className="space-y-3 border-t border-[#232832] pt-4">
+              <p className="text-xs text-rose-300">
+                This action cannot be undone. Type <span className="font-mono font-semibold">DELETE</span> to permanently delete your account.
+              </p>
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="Type DELETE to confirm"
+                aria-label="Type DELETE to confirm account deletion"
+                className="w-full rounded-md border border-rose-500/40 bg-[#0B0D10] px-3 py-2 font-mono text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:border-rose-500 focus:outline-none"
+              />
+              {deleteAccountError && (
+                <p role="alert" className="text-xs text-rose-400">
+                  {deleteAccountError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deletingAccount}
+                  onClick={() => {
+                    setShowDeleteAccountConfirm(false);
+                    setDeleteConfirmText('');
+                    setDeleteAccountError(null);
+                  }}
+                  className="rounded border border-[#232832] px-3 py-1.5 text-xs font-medium text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingAccount || deleteConfirmText.trim() !== 'DELETE'}
+                  className="rounded border border-rose-500/40 bg-rose-500/15 px-3.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                >
+                  {deletingAccount ? 'Deleting...' : 'Permanently delete account'}
+                </button>
+              </div>
+            </form>
+          )}
         </section>
       </main>
     </div>

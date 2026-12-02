@@ -6,18 +6,25 @@ import { createApp } from './server/app.ts';
 import { initializeAuth, SESSION_IDLE_TIMEOUT_MS } from './server/auth.ts';
 import { config } from './server/config.ts';
 import {
+  hydrateDatabaseFromSupabase,
   initializeDatabase,
   removeExpiredSessions,
   startDailyChatRetentionCleanup,
 } from './server/db/index.ts';
-import { initializeFeaturedDemo, startPrivateAnalysisEviction } from './server/repoStore.ts';
+import {
+  initializeFeaturedDemo,
+  restoreSnapshotsFromSupabase,
+  startPrivateAnalysisEviction,
+} from './server/repoStore.ts';
 import { redactSecrets } from './server/redaction.ts';
 
 export async function startServer(): Promise<void> {
   initializeDatabase();
+  await hydrateDatabaseFromSupabase();
   await initializeAuth();
   removeExpiredSessions(Date.now(), SESSION_IDLE_TIMEOUT_MS);
   startDailyChatRetentionCleanup();
+  await restoreSnapshotsFromSupabase();
   initializeFeaturedDemo();
   startPrivateAnalysisEviction();
 

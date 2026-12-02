@@ -2,7 +2,20 @@ import { apiFetch, safeJson } from './api';
 
 export type VoiceEngineMode = 'lite' | 'browser';
 
+const MAX_CACHED_AUDIO_CLIPS = 24;
 const audioBlobUrlCache = new Map<string, string>();
+
+function setCachedAudioUrl(key: string, url: string): void {
+  audioBlobUrlCache.delete(key);
+  audioBlobUrlCache.set(key, url);
+  while (audioBlobUrlCache.size > MAX_CACHED_AUDIO_CLIPS) {
+    const oldestKey = audioBlobUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestUrl = audioBlobUrlCache.get(oldestKey);
+    audioBlobUrlCache.delete(oldestKey);
+    if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+  }
+}
 
 export function prepareSpokenDigest(markdown: string, maxChars = 600): string {
   const cleaned = markdown
@@ -192,6 +205,7 @@ export async function synthesizeAndPlayAnswer(options: {
   };
 
   if (cachedUrl) {
+    setCachedAudioUrl(cacheKey, cachedUrl);
     return playBlobUrl(cachedUrl, 'Cached sweet voice (0 extra tokens)');
   }
 
@@ -220,7 +234,7 @@ export async function synthesizeAndPlayAnswer(options: {
     }
 
     cachedUrl = base64ToBlobUrl(json.audioBase64, json.mimeType || 'audio/wav');
-    audioBlobUrlCache.set(cacheKey, cachedUrl);
+    setCachedAudioUrl(cacheKey, cachedUrl);
     return playBlobUrl(cachedUrl, `Sweet voice (${json.modelUsed || 'lite TTS'})`);
   } catch (err) {
     if (isAborted() || (err instanceof DOMException && err.name === 'AbortError')) {
