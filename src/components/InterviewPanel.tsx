@@ -890,9 +890,9 @@ export function InterviewPanel({
 
       {/* Mandatory user Gemini key banner */}
       {!hasCustomGeminiKey && (
-        <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-2.5 space-y-2">
-          <div className="flex items-start gap-2 text-[11px] text-amber-400">
-            <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+        <div className="border-b border-sky-500/30 bg-sky-500/10 px-3 py-2.5 space-y-2">
+          <div className="flex items-start gap-2 text-[11px] text-[#E6E9EF]">
+            <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-400" />
             <span>
               Add your Google Gemini API key to generate answers or run mock interviews. Only selected questions use tokens.
             </span>
@@ -1155,7 +1155,7 @@ export function InterviewPanel({
                   )}
                   {activeMockSession.scorecard.gaps.length > 0 && (
                     <div>
-                      <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-400">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-sky-400">
                         Gaps to review
                       </div>
                       <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-[#D1D5DB]">

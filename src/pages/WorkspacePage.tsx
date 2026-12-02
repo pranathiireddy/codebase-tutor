@@ -1233,7 +1233,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   const handleQuickApplyGeminiKey = useCallback(
     async (apiKey: string, retryQuestion?: string): Promise<string | null> => {
       try {
-        const model = 'gemini-4-hydrogen';
+        const model = 'gemini-2.5-flash';
         const res = await apiFetch('/api/settings/keys/gemini/test', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

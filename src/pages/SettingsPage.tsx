@@ -77,9 +77,8 @@ interface ActiveSessionItem {
 }
 
 const PRESET_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.0-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
 ] as const;
@@ -105,7 +104,7 @@ export function SettingsPage() {
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [modelPreset, setModelPreset] = useState<string>('gemini-4-hydrogen');
+  const [modelPreset, setModelPreset] = useState<string>('gemini-2.5-flash');
   const [customModel, setCustomModel] = useState('');
   const [githubToken, setGithubToken] = useState('');
   const [githubDefaultOwner, setGithubDefaultOwner] = useState('');
@@ -917,11 +916,10 @@ export function SettingsPage() {
                     value={modelPreset}
                     onChange={setModelPreset}
                     options={[
-                      { value: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen (Default)' },
-                      { value: 'gemini-3.1-flash-lite', label: 'gemini-3.1-flash-lite' },
-                      { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Public API key)' },
-                      { value: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite (Public API key)' },
-                      { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro (Public API key)' },
+                      { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Recommended)' },
+                      { value: 'gemini-2.0-flash', label: 'gemini-2.0-flash' },
+                      { value: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite' },
+                      { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro' },
                       { value: 'custom', label: 'Custom model ID...' },
                     ]}
                     className="w-full"

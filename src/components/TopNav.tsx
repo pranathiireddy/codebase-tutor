@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { Menu, Moon, Sun, X } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 
 export function TopNav() {
   const location = useLocation();
-  const { user } = useApp();
+  const { user, appTheme, setAppTheme } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isActive = (path: string) => location.pathname === path;
@@ -100,26 +100,37 @@ export function TopNav() {
           )}
         </nav>
 
-        {user && (
-          <div className="flex shrink-0 items-center gap-2">
-            <Link
-              to="/workspace/dietrichgebert__ponytail"
-              onClick={() => setMobileMenuOpen(false)}
-              className="shrink-0 whitespace-nowrap rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-[#0B0D10] transition-colors hover:bg-sky-400"
-            >
-              Open Workspace
-            </Link>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((open) => !open)}
-              aria-expanded={mobileMenuOpen}
-              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              className="rounded-lg p-1.5 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#F3F4F6] md:hidden cursor-pointer"
-            >
-              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-            </button>
-          </div>
-        )}
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAppTheme(appTheme === 'dark' ? 'light' : 'dark')}
+            title={appTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            aria-label={appTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#232832] bg-[#141820] text-[#D1D5DB] transition-colors hover:border-sky-500/50 hover:text-sky-400 cursor-pointer shrink-0"
+          >
+            {appTheme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </button>
+          {user && (
+            <>
+              <Link
+                to="/workspace/dietrichgebert__ponytail"
+                onClick={() => setMobileMenuOpen(false)}
+                className="shrink-0 whitespace-nowrap rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-[#0B0D10] transition-colors hover:bg-sky-400"
+              >
+                Open Workspace
+              </Link>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((open) => !open)}
+                aria-expanded={mobileMenuOpen}
+                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                className="rounded-lg p-1.5 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#F3F4F6] md:hidden cursor-pointer"
+              >
+                {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {user && mobileMenuOpen && (
