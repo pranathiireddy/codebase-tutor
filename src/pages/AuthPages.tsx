@@ -286,6 +286,7 @@ export function SignupPage() {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('Student');
   const [password, setPassword] = useState('');
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -300,12 +301,16 @@ export function SignupPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!ageConfirmed) {
+      setError('You must confirm that you are at least 13 years old to create an account.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, role, password }),
+        body: JSON.stringify({ name, email, role, password, ageConfirmed }),
       });
       const json = await safeJson<{ user?: UserProfile; error?: string }>(res);
       if (!res.ok || !json.user) {
@@ -404,6 +409,17 @@ export function SignupPage() {
                 className="w-full rounded-md border border-[#232832] bg-[#0B0D10] px-3 py-2 text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:border-sky-500 focus:outline-none"
               />
             </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-[#D1D5DB] cursor-pointer">
+              <input
+                type="checkbox"
+                required
+                checked={ageConfirmed}
+                onChange={(e) => setAgeConfirmed(e.target.checked)}
+                className="mt-0.5 rounded border-[#3B414D] bg-[#0B0D10] text-sky-500 focus:ring-sky-500"
+              />
+              <span>I confirm that I am at least 13 years old.</span>
+            </label>
 
             {error && (
               <div className="rounded border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300">

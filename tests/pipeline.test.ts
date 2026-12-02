@@ -21,6 +21,10 @@ describe('repository parsing, graph, diagrams, and retrieval pipeline', () => {
       canonicalUrl: 'https://github.com/octocat/hello-world',
     });
     expect(() => parseGitHubUrl('https://gitlab.com/a/b')).toThrow(/github\.com/i);
+    expect(() => parseGitHubUrl('http://github.com/a/b')).toThrow(/HTTPS/i);
+    expect(() => parseGitHubUrl('https://github.com/a/b/issues')).toThrow();
+    expect(() => parseGitHubUrl('https://github.com/settings/profile')).toThrow();
+    expect(() => parseGitHubUrl('https://user:pass@github.com/a/b')).toThrow();
     expect(() => parseGitHubUrl('../bad/repo')).toThrow();
   });
 

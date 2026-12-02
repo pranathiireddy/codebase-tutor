@@ -65,6 +65,11 @@ const BINARY_EXTENSIONS = new Set([
 ]);
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+const RESERVED_GITHUB_PATHS = new Set([
+  'settings', 'explore', 'features', 'marketplace', 'sponsors', 'topics',
+  'trending', 'collections', 'orgs', 'login', 'signup', 'search',
+  'notifications', 'issues', 'pulls',
+]);
 
 export function parseGitHubUrl(rawInput: string): ParsedGitHubRepo {
   const trimmed = rawInput.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
@@ -87,22 +92,33 @@ export function parseGitHubUrl(rawInput: string): ParsedGitHubRepo {
       throw new Error('Invalid URL format. Example: https://github.com/owner/repository');
     }
 
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    if (parsed.protocol !== 'https:') {
       throw new Error('Only HTTPS GitHub URLs are supported.');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('GitHub URLs must not include embedded credentials.');
     }
     if (parsed.hostname.toLowerCase() !== 'github.com' && parsed.hostname.toLowerCase() !== 'www.github.com') {
       throw new Error('Only github.com repository URLs are supported.');
     }
 
     const segments = parsed.pathname.split('/').filter(Boolean);
-    if (segments.length < 2) {
-      throw new Error('GitHub URL must include both owner and repository name (e.g. https://github.com/owner/repo).');
+    if (segments.length !== 2) {
+      throw new Error('GitHub URL must point directly to a repository (e.g. https://github.com/owner/repo).');
     }
     owner = segments[0];
     name = segments[1];
   }
 
-  if (!SAFE_SEGMENT_RE.test(owner) || !SAFE_SEGMENT_RE.test(name) || owner === '.' || owner === '..' || name === '.' || name === '..') {
+  if (
+    !SAFE_SEGMENT_RE.test(owner) ||
+    !SAFE_SEGMENT_RE.test(name) ||
+    owner === '.' ||
+    owner === '..' ||
+    name === '.' ||
+    name === '..' ||
+    RESERVED_GITHUB_PATHS.has(owner.toLowerCase())
+  ) {
     throw new Error('Invalid GitHub owner or repository name.');
   }
 

@@ -118,3 +118,61 @@ export async function safeJson<T>(res: Response): Promise<T> {
     throw new Error(`Invalid JSON response from server (status ${res.status}).`);
   }
 }
+
+const GITHUB_SLUG_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+const RESERVED_GITHUB_PATHS = new Set([
+  'settings', 'explore', 'features', 'marketplace', 'sponsors', 'topics',
+  'trending', 'collections', 'orgs', 'login', 'signup', 'search',
+  'notifications', 'issues', 'pulls',
+]);
+
+/** Returns an error message if input is not a valid GitHub repo URL, owner/repo, or bare repo name. */
+export function validateGitHubImportInput(rawInput: string): string | null {
+  const trimmed = rawInput.trim().replace(/\.git$/i, '').replace(/\/+$/, '');
+  if (!trimmed) return 'Enter a GitHub repository URL such as https://github.com/DietrichGebert/ponytail';
+
+  if (GITHUB_SLUG_SEGMENT_RE.test(trimmed) && trimmed !== '.' && trimmed !== '..') {
+    return null; // Bare repo name; server resolves using saved default GitHub owner.
+  }
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) {
+    const [owner, repo] = trimmed.split('/');
+    if (
+      owner !== '.' &&
+      owner !== '..' &&
+      repo !== '.' &&
+      repo !== '..' &&
+      !RESERVED_GITHUB_PATHS.has(owner.toLowerCase())
+    ) {
+      return null;
+    }
+    return 'Invalid GitHub owner or repository name.';
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return 'Only HTTPS GitHub repository URLs are allowed.';
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'github.com' && host !== 'www.github.com') {
+      return 'Only github.com repository URLs are allowed.';
+    }
+    if (parsed.username || parsed.password) {
+      return 'GitHub URLs must not include embedded credentials.';
+    }
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (
+      segments.length !== 2 ||
+      !GITHUB_SLUG_SEGMENT_RE.test(segments[0]) ||
+      !GITHUB_SLUG_SEGMENT_RE.test(segments[1]) ||
+      segments[0] === '.' ||
+      segments[0] === '..' ||
+      segments[1] === '.' ||
+      segments[1] === '..' ||
+      RESERVED_GITHUB_PATHS.has(segments[0].toLowerCase())
+    ) {
+      return 'Enter a direct GitHub repository URL (e.g. https://github.com/owner/repository).';
+    }
+    return null;
+  } catch {
+    return 'Only GitHub repository URLs (https://github.com/owner/repo) or owner/repo are allowed.';
+  }
+}

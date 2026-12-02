@@ -26,7 +26,7 @@ const DiagramExplorerPanel = lazy(() => import('../components/DiagramExplorerPan
 const OverviewWalkthroughPanel = lazy(() => import('../components/OverviewWalkthroughPanel').then((m) => ({ default: m.OverviewWalkthroughPanel })));
 const InterviewPanel = lazy(() => import('../components/InterviewPanel').then((m) => ({ default: m.InterviewPanel })));
 import { useApp } from '../context/AppContext';
-import { apiFetch, safeJson } from '../utils/api';
+import { apiFetch, safeJson, validateGitHubImportInput } from '../utils/api';
 import type {
   AnalyzedFileMeta,
   ChatCitation,
@@ -1303,6 +1303,11 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
     }
     setImportError(null);
     const targetInput = importUrl.trim();
+    const validationError = validateGitHubImportInput(targetInput);
+    if (validationError) {
+      setImportError(validationError);
+      return;
+    }
     try {
       const res = await apiFetch('/api/repositories/analyze', {
         method: 'POST',

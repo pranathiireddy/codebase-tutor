@@ -13,7 +13,7 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import { TopNav } from '../components/TopNav';
 import { useApp } from '../context/AppContext';
-import { apiFetch, safeJson } from '../utils/api';
+import { apiFetch, safeJson, validateGitHubImportInput } from '../utils/api';
 import type { AnalysisStage, RepositoryRecord } from '../types/codebase';
 
 const STAGE_STEPS: { stage: AnalysisStage; label: string }[] = [
@@ -263,8 +263,9 @@ export function LandingPage() {
       return;
     }
     const trimmed = repoUrl.trim();
-    if (!trimmed) {
-      setSubmitError('Enter a GitHub URL such as https://github.com/DietrichGebert/ponytail');
+    const validationError = validateGitHubImportInput(trimmed);
+    if (validationError) {
+      setSubmitError(validationError);
       return;
     }
     setSubmitting(true);
@@ -314,20 +315,20 @@ export function LandingPage() {
 
       {!user ? (
         <main className="guest-main flex min-h-[calc(100vh-3.5rem)] items-center justify-center px-6 py-6">
-          <section className="guest-landing-card w-full max-w-[475px] rounded-[2rem] border border-[#C4DCE8] px-7 py-5 text-center sm:px-9">
+          <section className="guest-landing-card w-full max-w-[560px] rounded-[2rem] border border-[#C4DCE8] px-8 py-7 text-center sm:px-11 sm:py-8">
             <div className="flex flex-col items-center">
-              <img src="/brand/plupus-logo.png" alt="" className="brand-octopus h-7 w-9" />
-              <h1 className="brand-wordmark text-[1.75rem] leading-none">PLUPUS</h1>
-              <p className="mt-1 text-[13px] text-[#526D7C]">Interactive Codebase Understanding</p>
+              <img src="/brand/plupus-logo.png" alt="" className="brand-octopus h-9 w-11" />
+              <h1 className="brand-wordmark text-[2.15rem] leading-none">PLUPUS</h1>
+              <p className="mt-1.5 text-sm text-[#526D7C]">Interactive Codebase Understanding</p>
             </div>
 
-            <Link to="/login" className="guest-sign-in font-sans font-semibold mt-6 inline-flex items-center justify-center rounded-full border border-[#B8D3E0] px-5 py-1.5 text-xs text-[#172D3A]">
+            <Link to="/login" className="guest-sign-in font-sans font-semibold mt-7 inline-flex items-center justify-center rounded-full border border-[#B8D3E0] px-6 py-2 text-sm text-[#172D3A]">
               Sign in
             </Link>
 
-            <div className="guest-demo-card mt-5 rounded-[1.5rem] border border-white/60 px-5 py-4 text-left sm:px-6">
-              <h2 className="text-[13px] font-semibold text-[#172D3A]">Try Plupus on a real repository</h2>
-              <p className="mt-1.5 truncate text-xs font-semibold text-[#263F4D]">
+            <div className="guest-demo-card mt-6 rounded-[1.5rem] border border-white/60 px-6 py-5 text-left sm:px-7">
+              <h2 className="text-sm font-semibold text-[#172D3A]">Try Plupus on a real repository</h2>
+              <p className="mt-1.5 truncate text-[13px] font-semibold text-[#263F4D]">
                 ponytail · github.com/DietrichGebert/ponytail ·{' '}
                 {ponytail?.stage === 'ready'
                   ? `Ready (commit ${ponytail.commitSha.slice(0, 7)})`
@@ -335,17 +336,17 @@ export function LandingPage() {
                     ? 'Temporarily unavailable'
                     : 'Preparing demo'}
               </p>
-              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[#526D7C]">
+              <p className="mt-2 line-clamp-2 text-[13px] leading-relaxed text-[#526D7C]">
                 {ponytail?.overview?.summary ||
                   ponytail?.description ||
                   'Explore a real open-source codebase with interactive diagrams, connected source code, and guided explanations.'}
               </p>
               {submitError && <p className="mt-2 text-xs text-rose-700">{submitError}</p>}
-              <div className="mt-3 flex justify-end">
+              <div className="mt-4 flex justify-end">
                 <button
                   type="button"
                   onClick={() => ponytail ? handleExploreDemo(ponytail) : navigate('/workspace/dietrichgebert__ponytail')}
-                  className="guest-explore-button font-sans font-semibold rounded-full border border-[#B8D3E0] px-3.5 py-1.5 text-xs text-[#172D3A] cursor-pointer"
+                  className="guest-explore-button font-sans font-semibold rounded-full border border-[#B8D3E0] px-4 py-2 text-[13px] text-[#172D3A] cursor-pointer"
                 >
                   Explore Repository
                 </button>

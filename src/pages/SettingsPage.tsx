@@ -655,7 +655,7 @@ export function SettingsPage() {
   return (
     <div className="min-h-screen bg-[#0B0D10] text-[#E6E9EF]">
       <TopNav />
-      <main className="mx-auto max-w-2xl px-6 pt-6 pb-10 space-y-8">
+      <main className="mx-auto max-w-2xl px-6 pt-6 pb-10 space-y-4">
         <header className="border-b border-[#232832] pb-5">
           <h1 className="text-2xl font-bold text-[#F9FAFB]">Workspace Settings</h1>
           <p className="mt-1 text-xs text-[#9CA3AF]">

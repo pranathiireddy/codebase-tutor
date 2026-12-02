@@ -95,7 +95,6 @@ import {
   clearGoogleOAuthStateCookie,
   createSessionCredentials,
   csrfProtection,
-  currentSessionIdHash,
   getAuthContext,
   hashPassword,
   LOGIN_LOCK_DURATION_MS,
@@ -747,13 +746,26 @@ app.get('/api/auth/csrf', (req: Request, res: Response) => {
 registerOAuthRoutes('github');
 registerOAuthRoutes('google');
 
+const ALLOWED_SIGNUP_ROLES = new Set([
+  'Student',
+  'Software Engineer',
+  'Educator',
+  'Open Source Contributor',
+  'Student / Developer',
+]);
+
 app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Response) => {
-  const { name, email, password, role } = (req.body ?? {}) as {
+  const { name, email, password, role, ageConfirmed } = (req.body ?? {}) as {
     name?: unknown;
     email?: unknown;
     password?: unknown;
     role?: unknown;
+    ageConfirmed?: unknown;
   };
+  if (ageConfirmed !== true) {
+    res.status(400).json({ error: 'You must confirm that you are at least 13 years old.' });
+    return;
+  }
   const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
   const cleanName = typeof name === 'string' ? name.trim() : '';
   if (
@@ -763,6 +775,15 @@ app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Resp
     typeof password !== 'string'
   ) {
     res.status(400).json({ error: 'Enter a name and a valid email address.' });
+    return;
+  }
+  if (/[\u0000-\u001f\u007f<>]/.test(cleanName)) {
+    res.status(400).json({ error: 'Name contains invalid characters.' });
+    return;
+  }
+  const cleanRole = typeof role === 'string' ? role.trim() : '';
+  if (cleanRole && !ALLOWED_SIGNUP_ROLES.has(cleanRole)) {
+    res.status(400).json({ error: 'Choose a valid role.' });
     return;
   }
   const passwordError = validatePassword(password, cleanEmail, cleanName);
@@ -775,7 +796,7 @@ app.post('/api/auth/signup', signupRateLimiter(), async (req: Request, res: Resp
     id: crypto.randomUUID(),
     name: cleanName,
     email: cleanEmail,
-    role: typeof role === 'string' && role.trim() ? role.trim() : 'Student / Developer',
+    role: cleanRole || 'Student / Developer',
     passwordHash: await hashPassword(password),
   };
   if (!insertUser(user)) {
@@ -1219,7 +1240,6 @@ app.get('/api/settings/keys', requireAuth, (_req: Request, res: Response) => {
 
 app.post('/api/settings/keys/:provider/test', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const provider = parseUserKeyProvider(String(req.params.provider));
-  const user = getRequestUser(res)!;
   const body = req.body as { value?: unknown; model?: unknown };
   const value = typeof body.value === 'string' ? body.value.trim() : '';
   const model = typeof body.model === 'string' ? body.model.trim() : undefined;
@@ -1917,7 +1937,7 @@ app.delete('/api/chats/:chatId', requireAuth, (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-app.delete('/api/chats', requireAuth, (req: Request, res: Response) => {
+app.delete('/api/chats', requireAuth, (_req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   res.json({ deleted: clearChats(user.id) });
 });

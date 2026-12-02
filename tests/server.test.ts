@@ -201,6 +201,7 @@ describe('GET /api/health', () => {
         email: 'loopback-origin@example.com',
         password: 'Loopback-Account-Password-27!',
         role: 'Student',
+        ageConfirmed: true,
       });
 
     expect(response.status).toBe(201);
@@ -239,6 +240,7 @@ describe('cookie authentication', () => {
       email: 'signup-test@example.com',
       password: 'Test-Account-Password-27!',
       role: 'Student',
+      ageConfirmed: true,
     });
 
     expect(response.status).toBe(201);
@@ -332,6 +334,7 @@ describe('cookie authentication', () => {
       name: 'Restart Student',
       email: 'restart-test@example.com',
       password: 'Restart-Account-Password-62!',
+      ageConfirmed: true,
     });
     expect(signup.status).toBe(201);
 
@@ -766,6 +769,7 @@ describe('GitHub OAuth sign-in and linking', () => {
       name: 'Link Start Student',
       email: 'link-start@example.com',
       password: 'Link-Start-Account-Password-27!',
+      ageConfirmed: true,
     });
     expect(signup.status).toBe(201);
 
@@ -922,6 +926,7 @@ describe('GitHub OAuth sign-in and linking', () => {
       name: 'Linking Student',
       email: 'github-link-current@example.com',
       password: 'Linking-Account-Password-27!',
+      ageConfirmed: true,
     });
     expect(signup.status).toBe(201);
     expect(database.linkOAuthAccount({
@@ -1727,5 +1732,34 @@ describe('reliability and parser safety fixes', () => {
     );
     expect(blockedQa.status).toBe(503);
     expect(blockedQa.body.code).toBe('GEMINI_KEY_REQUIRED');
+  });
+
+  it('rejects script tags in signup name, requires 13+ age confirmation, and disallows self-assigned admin role', async () => {
+    const agent = request.agent(app);
+    const underageSignup = await postWithCsrf(agent, '/api/auth/signup', {
+      name: 'Young User',
+      email: 'underage@example.com',
+      password: 'Valid-Password-1234!',
+      role: 'Student',
+    });
+    expect(underageSignup.status).toBe(400);
+
+    const scriptSignup = await postWithCsrf(agent, '/api/auth/signup', {
+      name: '<script>alert(1)</script>',
+      email: 'xss-name@example.com',
+      password: 'Valid-Password-1234!',
+      role: 'Student',
+      ageConfirmed: true,
+    });
+    expect(scriptSignup.status).toBe(400);
+
+    const adminSignup = await postWithCsrf(agent, '/api/auth/signup', {
+      name: 'Sneaky User',
+      email: 'admin-attempt@example.com',
+      password: 'Valid-Password-1234!',
+      role: 'admin',
+      ageConfirmed: true,
+    });
+    expect(adminSignup.status).toBe(400);
   });
 });
