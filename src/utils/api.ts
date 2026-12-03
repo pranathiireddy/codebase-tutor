@@ -91,7 +91,12 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   if (response.status === 401) handleUnauthorized(getRequestPath(input));
 
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-  if (response.status !== 204 && !contentType.includes('application/json') && !contentType.includes('+json')) {
+  if (
+    response.status !== 204 &&
+    !contentType.includes('application/json') &&
+    !contentType.includes('+json') &&
+    !contentType.includes('text/event-stream')
+  ) {
     throw new ApiHtmlFallbackError(
       response.status,
       `API endpoint returned HTML instead of JSON (status ${response.status}). Please ensure the backend server is running and retry.`
