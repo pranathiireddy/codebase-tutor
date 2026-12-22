@@ -81,17 +81,32 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
     headers.set('X-CSRF-Token', await getCsrfToken());
   }
 
-  const response = await fetch(input, {
-    ...init,
-    method,
-    credentials: 'include',
-    headers,
-  });
+  let response: Response;
+  try {
+    response = await fetch(input, {
+      ...init,
+      method,
+      credentials: 'include',
+      headers,
+    });
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new Error(
+        'Unable to reach the Plupus backend server. Please ensure the server is running and retry.'
+      );
+    }
+    throw err;
+  }
 
   if (response.status === 401) handleUnauthorized(getRequestPath(input));
 
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-  if (response.status !== 204 && !contentType.includes('application/json') && !contentType.includes('+json')) {
+  if (
+    response.status !== 204 &&
+    !contentType.includes('application/json') &&
+    !contentType.includes('+json') &&
+    !contentType.includes('text/event-stream')
+  ) {
     throw new ApiHtmlFallbackError(
       response.status,
       `API endpoint returned HTML instead of JSON (status ${response.status}). Please ensure the backend server is running and retry.`

@@ -320,11 +320,25 @@ export function createApp(): express.Express {
     }
   }
 
+  function tryDecryptStoredUserKey(
+    record: ReturnType<typeof getUserApiKey>
+  ): { value?: string; undecryptable: boolean } {
+    if (!record) return { undecryptable: false };
+    if (!config.encryptionConfigured) return { undecryptable: true };
+    try {
+      return { value: decryptUserApiKey(record), undecryptable: false };
+    } catch {
+      return { undecryptable: true };
+    }
+  }
+
   function getUserKey(userId: string, provider: UserApiKeyProvider): string | undefined {
     const record = getUserApiKey(userId, provider);
     if (!record) return undefined;
+    const decoded = tryDecryptStoredUserKey(record);
+    if (!decoded.value) return undefined;
     markUserApiKeyUsed(userId, provider, Date.now());
-    return decryptStoredUserKey(record);
+    return decoded.value;
   }
 
   const githubStartLimiter = rateLimit({
@@ -1205,7 +1219,8 @@ app.get('/api/repositories', optionalAuth, (_req: Request, res: Response) => {
 
 function buildGeminiQuotaPayload(userId: string) {
   const userGeminiKey = getUserApiKey(userId, 'gemini');
-  const decryptedUserKey = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const decoded = tryDecryptStoredUserKey(userGeminiKey);
+  const decryptedUserKey = decoded.value;
   const serverKey = config.geminiApiKey ?? '';
   const serverKeyEnabled = config.allowServerKey && Boolean(serverKey && serverKey !== 'MY_GEMINI_API_KEY');
   const keySource: 'user' | 'server' | 'none' = decryptedUserKey
@@ -1225,9 +1240,11 @@ function buildGeminiQuotaPayload(userId: string) {
         ? 'exhausted'
         : live.state;
   const message =
-    keySource === 'server' && serverDailyUsed >= serverDailyCap
-      ? `Daily server Gemini request cap reached (${serverDailyUsed}/${serverDailyCap}). Add your own key or try tomorrow.`
-      : live.message;
+    decoded.undecryptable && keySource === 'none'
+      ? 'Your saved Gemini key could not be decrypted in this environment. Re-save it in Settings.'
+      : keySource === 'server' && serverDailyUsed >= serverDailyCap
+        ? `Daily server Gemini request cap reached (${serverDailyUsed}/${serverDailyCap}). Add your own key or try tomorrow.`
+        : live.message;
   return {
     keySource,
     status,
@@ -1235,6 +1252,7 @@ function buildGeminiQuotaPayload(userId: string) {
     updatedAt: live.updatedAt,
     serverDailyUsed,
     serverDailyCap,
+    userKeyUndecryptable: decoded.undecryptable,
   };
 }
 
@@ -1258,7 +1276,7 @@ app.get('/api/settings/status', requireAuth, (_req: Request, res: Response) => {
 app.post('/api/settings/gemini/quota-check', requireAuth, aiAndKeyLimiter, async (_req: Request, res: Response) => {
   const user = getRequestUser(res)!;
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
-  const decryptedUserKey = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const decryptedUserKey = tryDecryptStoredUserKey(userGeminiKey).value;
   const serverKey = config.geminiApiKey ?? '';
   const serverKeyEnabled = config.allowServerKey && Boolean(serverKey && serverKey !== 'MY_GEMINI_API_KEY');
   const keyToTest = decryptedUserKey ?? (serverKeyEnabled ? serverKey : undefined);
@@ -2080,11 +2098,14 @@ async function prepareChatMessageTurn(req: Request, res: Response) {
   }
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
-  const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
+  const decoded = tryDecryptStoredUserKey(userGeminiKey);
+  const apiKeyOverride = decoded.value;
   const modelOverride = userGeminiKey?.model ?? undefined;
   if (!apiKeyOverride) {
-    res.status(503).json({
-      error: 'Add your Google Gemini API key before using chat.',
+    res.status(decoded.undecryptable ? 422 : 503).json({
+      error: decoded.undecryptable
+        ? 'Your saved Gemini API key could not be decrypted on this server. Re-save it in Settings or paste it below.'
+        : 'Add your Google Gemini API key before using chat.',
       code: 'GEMINI_KEY_REQUIRED',
     });
     return null;

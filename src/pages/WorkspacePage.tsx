@@ -26,7 +26,7 @@ const DiagramExplorerPanel = lazy(() => import('../components/DiagramExplorerPan
 const OverviewWalkthroughPanel = lazy(() => import('../components/OverviewWalkthroughPanel').then((m) => ({ default: m.OverviewWalkthroughPanel })));
 const InterviewPanel = lazy(() => import('../components/InterviewPanel').then((m) => ({ default: m.InterviewPanel })));
 import { useApp } from '../context/AppContext';
-import { apiFetch, safeJson, validateGitHubImportInput } from '../utils/api';
+import { ApiHtmlFallbackError, apiFetch, safeJson, validateGitHubImportInput } from '../utils/api';
 import type {
   AnalyzedFileMeta,
   ChatCitation,
@@ -74,12 +74,25 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
       return;
     }
     setGeminiKeyStatusError(null);
-    void apiFetch('/api/settings/keys')
-      .then(async (res) => {
-        const payload = await safeJson<{ keys?: Array<{ provider: string }> }>(res);
-        if (!res.ok) throw new Error('Unable to load saved API key status.');
-        if (res.ok && !cancelled) {
-          setHasCustomGeminiKey(payload.keys?.some((key) => key.provider === 'gemini') ?? false);
+    void Promise.all([apiFetch('/api/settings/keys'), apiFetch('/api/settings/status')])
+      .then(async ([keysRes, statusRes]) => {
+        const payload = await safeJson<{ keys?: Array<{ provider: string }> }>(keysRes);
+        if (!keysRes.ok) throw new Error('Unable to load saved API key status.');
+        let hasUsableKey = payload.keys?.some((key) => key.provider === 'gemini') ?? false;
+        let warning: string | null = null;
+        if (statusRes.ok) {
+          const statusPayload = await safeJson<{
+            geminiQuota?: { userKeyUndecryptable?: boolean };
+          }>(statusRes);
+          if (statusPayload.geminiQuota?.userKeyUndecryptable) {
+            hasUsableKey = false;
+            warning =
+              'Saved Gemini key could not be decrypted on this server — re-save your Gemini key below or in Settings.';
+          }
+        }
+        if (!cancelled) {
+          setHasCustomGeminiKey(hasUsableKey);
+          setGeminiKeyStatusError(warning);
         }
       })
       .catch((error: unknown) => {
@@ -1106,7 +1119,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           error?: string;
         } = {};
 
-        const streamRes = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages/stream`, {
+        const reqInit: RequestInit = {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1114,9 +1127,32 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             contextLabel: contextLabels.join(' · '),
             context: ctxToUse,
           }),
-        });
+        };
 
-        const isSse = streamRes.headers.get('content-type')?.includes('text/event-stream') && streamRes.body;
+        let streamRes: Response | null = null;
+        try {
+          streamRes = await apiFetch(
+            `/api/chats/${encodeURIComponent(chatId)}/messages/stream`,
+            reqInit
+          );
+          if (streamRes.status === 404) {
+            streamRes = null;
+          }
+        } catch (streamErr) {
+          if (!(streamErr instanceof ApiHtmlFallbackError)) {
+            throw streamErr;
+          }
+          streamRes = null;
+        }
+
+        if (!streamRes) {
+          streamRes = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/messages`, reqInit);
+        }
+
+        const isSse =
+          Boolean(
+            streamRes.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
+          ) && Boolean(streamRes.body);
         if (isSse && streamRes.ok) {
           const streamMsgId = `stream_${Date.now()}`;
           if (activeChatIdRef.current === chatId) {
@@ -1136,34 +1172,42 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           let streamedText = '';
 
           try {
+            const processFrame = (frame: string) => {
+              let evtName = 'message';
+              const dataLines: string[] = [];
+              for (const rawLine of frame.split(/\r?\n/)) {
+                if (rawLine.startsWith('event:')) evtName = rawLine.slice(6).trim();
+                else if (rawLine.startsWith('data:')) dataLines.push(rawLine.slice(5).trim());
+              }
+              if (dataLines.length === 0) return;
+              const payload = JSON.parse(dataLines.join('\n')) as typeof json & { text?: string };
+              if (evtName === 'delta' && payload.text) {
+                streamedText += payload.text;
+                if (activeChatIdRef.current === chatId) {
+                  const snapshot = streamedText;
+                  setMessages((current) =>
+                    current.map((m) => (m.id === streamMsgId ? { ...m, content: snapshot } : m))
+                  );
+                }
+              } else if (evtName === 'done') {
+                json = payload;
+              } else if (evtName === 'error') {
+                throw new Error(payload.error || 'Unable to generate explanation.');
+              }
+            };
+
             while (true) {
               const { value, done } = await reader.read();
-              if (done) break;
+              if (done) {
+                sseBuffer += decoder.decode();
+                if (sseBuffer.trim()) processFrame(sseBuffer);
+                break;
+              }
               sseBuffer += decoder.decode(value, { stream: true });
-              const frames = sseBuffer.split('\n\n');
+              const frames = sseBuffer.split(/\r?\n\r?\n/);
               sseBuffer = frames.pop() ?? '';
               for (const frame of frames) {
-                let evtName = 'message';
-                const dataLines: string[] = [];
-                for (const line of frame.split('\n')) {
-                  if (line.startsWith('event:')) evtName = line.slice(6).trim();
-                  else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-                }
-                if (dataLines.length === 0) continue;
-                const payload = JSON.parse(dataLines.join('\n')) as typeof json & { text?: string };
-                if (evtName === 'delta' && payload.text) {
-                  streamedText += payload.text;
-                  if (activeChatIdRef.current === chatId) {
-                    const snapshot = streamedText;
-                    setMessages((current) =>
-                      current.map((m) => (m.id === streamMsgId ? { ...m, content: snapshot } : m))
-                    );
-                  }
-                } else if (evtName === 'done') {
-                  json = payload;
-                } else if (evtName === 'error') {
-                  throw new Error(payload.error || 'Unable to generate explanation.');
-                }
+                processFrame(frame);
               }
             }
           } finally {
