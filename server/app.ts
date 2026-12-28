@@ -1442,12 +1442,6 @@ app.post('/api/repositories/analyze', requireAuth, analyzeLimiter, async (req: R
         });
         return;
       }
-      if (!getUserApiKey(user.id, 'gemini')) {
-        res.status(400).json({
-          error: 'Enter and save your Google Gemini API key before analyzing a new repository.',
-        });
-        return;
-      }
       const nextPending = pending ?? new Set<string>();
       nextPending.add(targetRepoId);
       pendingAnalyzeReposByUser.set(user.id, nextPending);
