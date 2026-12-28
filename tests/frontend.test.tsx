@@ -373,7 +373,7 @@ describe('Frontend component and UI flow tests', () => {
     expect(onOpenCodeLocation).toHaveBeenCalledWith('src/index.ts', 1, expect.any(Number));
   });
 
-  it('LandingPage enforces Gemini API key setup before analyzing new repos', async () => {
+  it('LandingPage allows analyzing a new repository without a Gemini API key while prompting key setup for AI features', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/api/auth/me')) {
@@ -406,7 +406,8 @@ describe('Frontend component and UI flow tests', () => {
 
     await waitFor(() => expect(screen.getByText('Google API & GitHub Setup')).toBeInTheDocument());
     expect(screen.getByText('0/1 free repo')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Add Gemini API Key Below to Analyze/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Analyze repository/i })).toBeEnabled();
+    expect(screen.getByText(/Explore any repository with no API key/i)).toBeInTheDocument();
   });
 
   it('LandingPage shows imported repo and locks new imports after the 1-free-repo limit is reached', async () => {
