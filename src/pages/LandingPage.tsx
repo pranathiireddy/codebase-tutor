@@ -257,11 +257,6 @@ export function LandingPage() {
       navigate('/login');
       return;
     }
-    if (!savedGeminiLast4) {
-      setSubmitError('Enter and save your Google Gemini API key below before exploring a new repository.');
-      geminiInputRef.current?.focus();
-      return;
-    }
     const trimmed = repoUrl.trim();
     const validationError = validateGitHubImportInput(trimmed);
     if (validationError) {
@@ -463,7 +458,7 @@ export function LandingPage() {
               <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-[#E6E9EF]">
                 <KeyRound className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-400" />
                 <span>
-                  A Google Gemini API key is required before analyzing a new repository. Set it up directly below.
+                  Explore any repository with no API key — diagrams, file explorer, source viewer, and static Code Wiki work right away. Add your Gemini key below anytime for Tutor Chat, AI Wiki deep dives &amp; Mock Interviews.
                 </span>
               </div>
             ) : null}
@@ -491,7 +486,7 @@ export function LandingPage() {
 
               <button
                 type="submit"
-                disabled={submitting || keysLoading || importLockedByLimit || !savedGeminiLast4}
+                disabled={submitting || importLockedByLimit}
                 className="flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-4 py-2.5 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 {submitting ? (
@@ -501,8 +496,6 @@ export function LandingPage() {
                   </>
                 ) : importLockedByLimit ? (
                   <span>Free Limit Reached (1/1) · Subscriptions Coming Soon</span>
-                ) : !savedGeminiLast4 && !keysLoading ? (
-                  <span>Add Gemini API Key Below to Analyze</span>
                 ) : (
                   <span>Analyze repository</span>
                 )}
@@ -575,7 +568,7 @@ export function LandingPage() {
               <div>
                 <h2 className="text-sm font-semibold text-[#F3F4F6]">Google API &amp; GitHub Setup</h2>
                 <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
-                  Encrypted on the server. Gemini key is required to analyze new repositories.
+                  Encrypted on the server. Optional for basic repo exploration; add anytime for Tutor Chat, AI Wiki deep dives &amp; Mock Interviews.
                 </p>
               </div>
               <Link to="/settings" className="shrink-0 text-[11px] text-sky-400 hover:text-sky-300">
@@ -610,7 +603,7 @@ export function LandingPage() {
                   </span>
                 ) : (
                   <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-400">
-                    Required
+                    For AI &amp; Chat
                   </span>
                 )}
               </div>

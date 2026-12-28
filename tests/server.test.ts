@@ -1257,24 +1257,7 @@ describe('reliability and parser safety fixes', () => {
       .get('/chat-owner/chat-repo/tar.gz/abc1234')
       .reply(200, gz);
 
-    // Analyzing a new repository requires a saved Gemini API key
-    const blockedAnalyze = await postWithCsrf(agent, '/api/repositories/analyze', {
-      url: 'https://github.com/chat-owner/chat-repo',
-    });
-    expect(blockedAnalyze.status).toBe(400);
-    expect(blockedAnalyze.body.error).toMatch(/gemini api key/i);
-
-    const saveKeyCsrf = await csrfToken(agent);
-    expect(
-      (
-        await agent
-          .put('/api/settings/keys/gemini')
-          .set('Origin', origin)
-          .set('X-CSRF-Token', saveKeyCsrf)
-          .send({ value: 'AIzaTestAnalyzeKey123456', model: 'gemini-2.5-flash' })
-      ).status
-    ).toBe(200);
-
+    // Analyzing a new repository succeeds without a saved Gemini API key (basic static exploration)
     const analyzeRes = await postWithCsrf(agent, '/api/repositories/analyze', {
       url: 'https://github.com/chat-owner/chat-repo',
     });
@@ -1287,17 +1270,6 @@ describe('reliability and parser safety fixes', () => {
       if (check.body.repository?.stage === 'ready') break;
       await new Promise((r) => setTimeout(r, 50));
     }
-
-    // Remove the Gemini key before testing chat failure cleanup
-    const delKeyCsrf = await csrfToken(agent);
-    expect(
-      (
-        await agent
-          .delete('/api/settings/keys/gemini')
-          .set('Origin', origin)
-          .set('X-CSRF-Token', delKeyCsrf)
-      ).status
-    ).toBe(200);
 
     const chatRes = await postWithCsrf(agent, '/api/chats', {
       repositoryId: repoId,
