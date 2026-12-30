@@ -1466,6 +1466,28 @@ describe('reliability and parser safety fixes', () => {
     expect(wikiMissingRes.status).toBe(404);
   });
 
+  it('exempts only the verified admin email from free-plan limits', async () => {
+    const { isUnlimitedUser } = await import('../server/admin.ts');
+    const adminEmail = 'pranathireddy1977@gmail.com';
+
+    // Password sign-ups never prove email ownership, so the admin address alone is not enough.
+    const unverified = await insertTestUser(adminEmail);
+    expect(isUnlimitedUser({ id: unverified.id, email: adminEmail })).toBe(false);
+    expect(database.deleteUserAccount(unverified.id)).toBe(true);
+
+    const verifiedId = crypto.randomUUID();
+    expect(
+      database.createOAuthUser(
+        { id: verifiedId, email: adminEmail, name: 'Admin', role: 'Student', emailVerifiedAt: Date.now() },
+        { id: crypto.randomUUID(), provider: 'google', providerUserId: 'g-admin-1', providerLogin: 'admin', avatarUrl: null, now: Date.now() }
+      )
+    ).toBe('created');
+    expect(isUnlimitedUser({ id: verifiedId, email: adminEmail })).toBe(true);
+
+    const other = await insertTestUser('not-admin@example.com');
+    expect(isUnlimitedUser({ id: other.id, email: other.email })).toBe(false);
+  });
+
   it('enforces the 1-free-custom-repository limit per user while allowing re-analysis of the same repo', async () => {
     const user = await insertTestUser('free-limit@example.com');
     const agent = request.agent(app);

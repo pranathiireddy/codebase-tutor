@@ -142,6 +142,7 @@ import {
   storeGitHubAppInstallation,
 } from './githubApp.ts';
 import { parseGitHubUrl } from './github.ts';
+import { isUnlimitedUser } from './admin.ts';
 
 const DIAGRAM_TYPES = [
   'system_architecture',
@@ -290,8 +291,8 @@ export function createApp(): express.Express {
     });
   }
 
-  function reserveServerKeyRequest(userId: string, hasUserKey: boolean): boolean {
-    if (hasUserKey || !config.allowServerKey) return true;
+  function reserveServerKeyRequest(userId: string, hasUserKey: boolean, unlimited = false): boolean {
+    if (hasUserKey || unlimited || !config.allowServerKey) return true;
     const today = new Date().toISOString().slice(0, 10);
     return consumeGeminiDailyQuota(userId, today, config.serverKeyDailyCap);
   }
@@ -354,6 +355,7 @@ export function createApp(): express.Express {
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (_req, res) => `analyze:${getRequestUser(res)?.id ?? 'anonymous'}`,
+    skip: (_req, res) => isUnlimitedUser(getRequestUser(res)),
     message: { error: 'Too many repository analysis requests. Please wait a few minutes.' },
   });
   const aiAndKeyLimiter = rateLimit({
@@ -362,6 +364,7 @@ export function createApp(): express.Express {
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (_req, res) => `ai:${getRequestUser(res)?.id ?? 'anonymous'}`,
+    skip: (_req, res) => isUnlimitedUser(getRequestUser(res)),
     message: { error: 'Too many AI or credential test requests. Please slow down.' },
   });
   // Synchronous per-user reservation prevents concurrent analyze requests from bypassing FREE_CUSTOM_REPO_LIMIT.
@@ -1212,7 +1215,9 @@ app.get('/api/repositories', optionalAuth, (_req: Request, res: Response) => {
     repositories: listRepositories(user?.id),
     featuredDemoUrl: PONYTAIL_REPO_URL,
     repoLimit: user
-      ? { used, limit: FREE_CUSTOM_REPO_LIMIT, reached: used >= FREE_CUSTOM_REPO_LIMIT }
+      ? isUnlimitedUser(user)
+        ? { used, limit: 1000, reached: false }
+        : { used, limit: FREE_CUSTOM_REPO_LIMIT, reached: used >= FREE_CUSTOM_REPO_LIMIT }
       : undefined,
   });
 });
@@ -1429,7 +1434,7 @@ app.post('/api/repositories/analyze', requireAuth, analyzeLimiter, async (req: R
       if (pending) {
         for (const pendingId of pending) customRepoIds.add(pendingId);
       }
-      if (!customRepoIds.has(targetRepoId) && customRepoIds.size >= FREE_CUSTOM_REPO_LIMIT) {
+      if (!isUnlimitedUser(user) && !customRepoIds.has(targetRepoId) && customRepoIds.size >= FREE_CUSTOM_REPO_LIMIT) {
         res.status(403).json({
           error:
             'Free plan includes 1 custom repository. Subscriptions for additional repositories are coming soon.',
@@ -2322,20 +2327,22 @@ app.get('/api/repositories/:id/interviews', requireAuth, (req: Request, res: Res
     return;
   }
   const used = getMockTestsUsed(user.id);
+  const unlimited = isUnlimitedUser(user);
   res.json({
     sessions: listInterviewSessionsForRepository(user.id, repositoryId),
     mockTestLimit: {
       used,
-      limit: FREE_MOCK_TEST_LIMIT,
-      reached: used >= FREE_MOCK_TEST_LIMIT,
+      limit: unlimited ? 1000 : FREE_MOCK_TEST_LIMIT,
+      reached: !unlimited && used >= FREE_MOCK_TEST_LIMIT,
     },
   });
 });
 
 app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, res: Response) => {
   const user = getRequestUser(res)!;
+  const unlimitedUser = isUnlimitedUser(user);
   const usedMockTests = getMockTestsUsed(user.id);
-  if (usedMockTests >= FREE_MOCK_TEST_LIMIT || pendingMockInterviewByUser.has(user.id)) {
+  if ((!unlimitedUser && usedMockTests >= FREE_MOCK_TEST_LIMIT) || pendingMockInterviewByUser.has(user.id)) {
     res.status(403).json({
       error: 'Free plan includes 1 mock test. A Pro subscription is required for additional mock tests.',
       code: 'FREE_MOCK_TEST_LIMIT_REACHED',
@@ -2428,8 +2435,8 @@ app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, r
       modelUsed: turn.modelUsed,
       mockTestLimit: {
         used: nextUsed,
-        limit: FREE_MOCK_TEST_LIMIT,
-        reached: nextUsed >= FREE_MOCK_TEST_LIMIT,
+        limit: unlimitedUser ? 1000 : FREE_MOCK_TEST_LIMIT,
+        reached: !unlimitedUser && nextUsed >= FREE_MOCK_TEST_LIMIT,
       },
     });
   } catch (err) {
@@ -2717,7 +2724,7 @@ app.post('/api/tts', requireAuth, aiAndKeyLimiter, async (req: Request, res: Res
 
   const userGeminiKey = getUserApiKey(user.id, 'gemini');
   const apiKeyOverride = userGeminiKey ? decryptStoredUserKey(userGeminiKey) : undefined;
-  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride))) {
+  if (!reserveServerKeyRequest(user.id, Boolean(apiKeyOverride), isUnlimitedUser(user))) {
     res.status(429).json({ error: 'The server Gemini daily request limit has been reached. Try again tomorrow or use your own key.' });
     return;
   }
