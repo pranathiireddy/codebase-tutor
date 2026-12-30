@@ -12,6 +12,8 @@ import {
   GraduationCap,
   KeyRound,
   Loader2,
+  Mic,
+  MicOff,
   PanelLeft,
   RefreshCw,
   Search,
@@ -56,6 +58,51 @@ interface IdealAnswerEntry {
   modelUsed?: string;
 }
 
+interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+}
+
+interface BrowserSpeechRecognitionResult {
+  isFinal: boolean;
+  length: number;
+  [index: number]: BrowserSpeechRecognitionAlternative;
+}
+
+interface BrowserSpeechRecognitionEvent {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: BrowserSpeechRecognitionResult;
+  };
+}
+
+interface BrowserSpeechRecognitionErrorEvent {
+  error: string;
+}
+
+interface BrowserSpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognitionInstance;
+
+function getBrowserSpeechRecognition(): BrowserSpeechRecognitionConstructor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: BrowserSpeechRecognitionConstructor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
 interface InterviewPanelProps {
   repositoryId: string;
   repositoryName: string;
@@ -65,6 +112,7 @@ interface InterviewPanelProps {
   onCollapse: () => void;
   onOpenCitation: (filePath: string, startLine?: number, endLine?: number) => void;
   onTraceCode?: (token: string, citations?: ChatCitation[]) => void;
+  onActiveMockTestChange?: (active: boolean) => void;
   filePaths: string[];
   currentFilePath?: string;
   currentSymbols: string[];
@@ -263,6 +311,7 @@ export function InterviewPanel({
   onCollapse,
   onOpenCitation,
   onTraceCode,
+  onActiveMockTestChange,
   filePaths,
   currentFilePath,
   currentSymbols,
@@ -305,7 +354,129 @@ export function InterviewPanel({
   const [idealAnswers, setIdealAnswers] = useState<Record<string, IdealAnswerEntry>>({});
   const [loadingIdealMessageId, setLoadingIdealMessageId] = useState<string | null>(null);
   const [idealErrors, setIdealErrors] = useState<Record<string, string>>({});
+  const [isListening, setIsListening] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const recognitionRef = useRef<BrowserSpeechRecognitionInstance | null>(null);
+  const interimTranscriptRef = useRef('');
   const mockScrollEndRef = useRef<HTMLDivElement | null>(null);
+  const speechSupported = useMemo(() => getBrowserSpeechRecognition() !== null, []);
+
+  const stopVoiceInput = useCallback((flushInterim = true) => {
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // ignore stop errors if already ended
+      }
+    }
+    setIsListening(false);
+    const leftover = interimTranscriptRef.current.trim();
+    interimTranscriptRef.current = '';
+    setInterimTranscript('');
+    if (flushInterim && leftover) {
+      setMockAnswerDraft((prev) => {
+        const base = prev.trimEnd();
+        return base ? `${base} ${leftover}` : leftover;
+      });
+    }
+  }, []);
+
+  const toggleVoiceInput = useCallback(() => {
+    if (isListening) {
+      stopVoiceInput(true);
+      return;
+    }
+    const SpeechRec = getBrowserSpeechRecognition();
+    if (!SpeechRec) {
+      setMockError('Voice input is not supported in this browser. Try Chrome, Edge, or Safari.');
+      return;
+    }
+    setMockError(null);
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'en-US';
+      rec.onresult = (event) => {
+        let finalChunk = '';
+        let interimChunk = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          const text = result?.[0]?.transcript ?? '';
+          if (!text) continue;
+          if (result.isFinal) {
+            finalChunk += text;
+          } else {
+            interimChunk += text;
+          }
+        }
+        const cleanedFinal = finalChunk.trim();
+        if (cleanedFinal) {
+          setMockAnswerDraft((prev) => {
+            const base = prev.trimEnd();
+            return base ? `${base} ${cleanedFinal}` : cleanedFinal;
+          });
+        }
+        interimTranscriptRef.current = interimChunk;
+        setInterimTranscript(interimChunk);
+      };
+      rec.onerror = (event) => {
+        stopVoiceInput(true);
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setMockError('Microphone permission was blocked. Allow microphone access in your browser to speak answers.');
+        } else if (event.error === 'audio-capture') {
+          setMockError('No working microphone was detected.');
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          setMockError(`Voice input stopped (${event.error}).`);
+        }
+      };
+      rec.onend = () => {
+        recognitionRef.current = null;
+        setIsListening(false);
+        const leftover = interimTranscriptRef.current.trim();
+        interimTranscriptRef.current = '';
+        setInterimTranscript('');
+        if (leftover) {
+          setMockAnswerDraft((prev) => {
+            const base = prev.trimEnd();
+            return base ? `${base} ${leftover}` : leftover;
+          });
+        }
+      };
+      recognitionRef.current = rec;
+      rec.start();
+      setIsListening(true);
+    } catch {
+      stopVoiceInput(false);
+      setMockError('Unable to start microphone voice input.');
+    }
+  }, [isListening, stopVoiceInput]);
+
+  useEffect(() => {
+    return () => {
+      stopVoiceInput(false);
+    };
+  }, [stopVoiceInput]);
+
+  const isLiveMockInterview = subMode === 'mock' && activeMockSession?.status === 'active';
+
+  useEffect(() => {
+    onActiveMockTestChange?.(isLiveMockInterview);
+    if (!isLiveMockInterview && isListening) {
+      stopVoiceInput(false);
+    }
+  }, [isLiveMockInterview, isListening, onActiveMockTestChange, stopVoiceInput]);
+
+  useEffect(() => {
+    return () => {
+      onActiveMockTestChange?.(false);
+    };
+  }, [onActiveMockTestChange]);
 
   const loadMockHistory = useCallback(async (): Promise<InterviewSessionRecord[]> => {
     setLoadingMockHistory(true);
@@ -686,7 +857,11 @@ export function InterviewPanel({
 
   const handleSubmitMockAnswer = async (e: React.FormEvent) => {
     e.preventDefault();
-    const answerText = mockAnswerDraft.trim();
+    const pendingVoice = interimTranscriptRef.current.trim();
+    if (isListening || recognitionRef.current) {
+      stopVoiceInput(false);
+    }
+    const answerText = [mockAnswerDraft.trim(), pendingVoice].filter(Boolean).join(' ').trim();
     if (!activeMockSession || !answerText || mockBusy || !hasCustomGeminiKey) return;
     setMockBusy(true);
     setMockError(null);
@@ -775,6 +950,7 @@ export function InterviewPanel({
   };
 
   const handleGenerateIdealAnswer = async (msg: ChatMessage) => {
+    if (activeMockSession?.status !== 'completed') return;
     if (!hasCustomGeminiKey) {
       setIdealErrors((prev) => ({
         ...prev,
@@ -859,30 +1035,36 @@ export function InterviewPanel({
           </div>
         </div>
         <div className="flex items-center gap-1">
-          <div className="flex rounded-md border border-[#232832] bg-[#0B0D10] p-0.5 text-[10px]">
-            <button
-              type="button"
-              onClick={() => setSubMode('qa')}
-              className={`rounded px-2 py-0.5 font-medium transition-colors cursor-pointer ${
-                subMode === 'qa'
-                  ? 'bg-sky-500/15 text-sky-400'
-                  : 'text-[#9CA3AF] hover:text-[#E6E9EF]'
-              }`}
-            >
-              Q&amp;A Bank
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubMode('mock')}
-              className={`rounded px-2 py-0.5 font-medium transition-colors cursor-pointer ${
-                subMode === 'mock'
-                  ? 'bg-sky-500/15 text-sky-400'
-                  : 'text-[#9CA3AF] hover:text-[#E6E9EF]'
-              }`}
-            >
-              Mock Interview
-            </button>
-          </div>
+          {isLiveMockInterview ? (
+            <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-400">
+              Live Interview
+            </span>
+          ) : (
+            <div className="flex rounded-md border border-[#232832] bg-[#0B0D10] p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setSubMode('qa')}
+                className={`rounded px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+                  subMode === 'qa'
+                    ? 'bg-sky-500/15 text-sky-400'
+                    : 'text-[#9CA3AF] hover:text-[#E6E9EF]'
+                }`}
+              >
+                Q&amp;A Bank
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubMode('mock')}
+                className={`rounded px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+                  subMode === 'mock'
+                    ? 'bg-sky-500/15 text-sky-400'
+                    : 'text-[#9CA3AF] hover:text-[#E6E9EF]'
+                }`}
+              >
+                Mock Interview
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={onCollapse}
@@ -1050,73 +1232,75 @@ export function InterviewPanel({
                         </div>
                       )}
 
-                      {/* On-demand Ideal Answer using the user's Gemini key */}
-                      <div className="border-t border-[#232832] pt-2 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            disabled={idealLoading || !hasCustomGeminiKey}
-                            onClick={() => void handleGenerateIdealAnswer(msg)}
-                            className="inline-flex items-center gap-1.5 rounded border border-[#232832] bg-[#111419] px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-[#1A1F28] disabled:opacity-50 cursor-pointer"
-                          >
-                            {idealLoading ? (
-                              <>
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                                <span>Generating ideal answer...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Sparkles className="h-3 w-3" />
-                                <span>{ideal ? 'Regenerate Ideal Answer' : 'Get Ideal Answer'}</span>
-                              </>
-                            )}
-                          </button>
-                          {ideal?.modelUsed && (
-                            <span className="font-mono text-[10px] text-[#6B7280]">
-                              {ideal.modelUsed}
-                            </span>
-                          )}
-                        </div>
-
-                        {idealErr && (
-                          <p className="text-[11px] text-rose-400">{idealErr}</p>
-                        )}
-
-                        {ideal && (
-                          <div className="rounded-lg border border-emerald-500/30 bg-[#0E1116] p-2.5 space-y-2">
-                            <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-400">
-                              Grounded Ideal Answer
-                            </div>
-                            <AnswerMarkdown
-                              content={ideal.answer}
-                              citations={ideal.citations}
-                              onTraceCode={onTraceCode}
-                            />
-                            {ideal.citations.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5 border-t border-[#232832] pt-2">
-                                {ideal.citations.map((c, idx) => (
-                                  <button
-                                    key={`${c.file_path}-ideal-${idx}`}
-                                    type="button"
-                                    onClick={() =>
-                                      onOpenCitation(c.file_path, c.start_line, c.end_line)
-                                    }
-                                    className="inline-flex items-center gap-1 rounded border border-[#232832] bg-[#141820] px-1.5 py-0.5 font-mono text-[10px] text-sky-400 hover:border-sky-500/50 cursor-pointer"
-                                  >
-                                    <FileCode2 className="h-3 w-3 shrink-0" />
-                                    <span>
-                                      {c.file_path}
-                                      {c.start_line
-                                        ? `:L${c.start_line}${c.end_line ? `-${c.end_line}` : ''}`
-                                        : ''}
-                                    </span>
-                                  </button>
-                                ))}
-                              </div>
+                      {/* On-demand Ideal Answer — unlocked only once the mock interview is completed */}
+                      {activeMockSession.status === 'completed' && (
+                        <div className="border-t border-[#232832] pt-2 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              disabled={idealLoading || !hasCustomGeminiKey}
+                              onClick={() => void handleGenerateIdealAnswer(msg)}
+                              className="inline-flex items-center gap-1.5 rounded border border-[#232832] bg-[#111419] px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-[#1A1F28] disabled:opacity-50 cursor-pointer"
+                            >
+                              {idealLoading ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <span>Generating ideal answer...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Sparkles className="h-3 w-3" />
+                                  <span>{ideal ? 'Regenerate Ideal Answer' : 'Get Ideal Answer'}</span>
+                                </>
+                              )}
+                            </button>
+                            {ideal?.modelUsed && (
+                              <span className="font-mono text-[10px] text-[#6B7280]">
+                                {ideal.modelUsed}
+                              </span>
                             )}
                           </div>
-                        )}
-                      </div>
+
+                          {idealErr && (
+                            <p className="text-[11px] text-rose-400">{idealErr}</p>
+                          )}
+
+                          {ideal && (
+                            <div className="rounded-lg border border-emerald-500/30 bg-[#0E1116] p-2.5 space-y-2">
+                              <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-400">
+                                Grounded Ideal Answer
+                              </div>
+                              <AnswerMarkdown
+                                content={ideal.answer}
+                                citations={ideal.citations}
+                                onTraceCode={onTraceCode}
+                              />
+                              {ideal.citations.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 border-t border-[#232832] pt-2">
+                                  {ideal.citations.map((c, idx) => (
+                                    <button
+                                      key={`${c.file_path}-ideal-${idx}`}
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenCitation(c.file_path, c.start_line, c.end_line)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-[#232832] bg-[#141820] px-1.5 py-0.5 font-mono text-[10px] text-sky-400 hover:border-sky-500/50 cursor-pointer"
+                                    >
+                                      <FileCode2 className="h-3 w-3 shrink-0" />
+                                      <span>
+                                        {c.file_path}
+                                        {c.start_line
+                                          ? `:L${c.start_line}${c.end_line ? `-${c.end_line}` : ''}`
+                                          : ''}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -1203,37 +1387,87 @@ export function InterviewPanel({
                     All questions answered — click <strong className="text-emerald-400">End &amp; Grade</strong> above for your scorecard.
                   </p>
                 ) : (
-                  <div className="relative rounded-lg border border-[#232832] bg-[#0B0D10]">
-                    <textarea
-                      rows={2}
-                      value={mockAnswerDraft}
-                      disabled={mockBusy || !hasCustomGeminiKey}
-                      onChange={(e) => setMockAnswerDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleSubmitMockAnswer(e);
+                  <div className="space-y-1.5">
+                    {isListening && (
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300">
+                        <span className="truncate">
+                          <strong className="font-semibold text-rose-400">Listening:</strong>{' '}
+                          {interimTranscript.trim() || 'Speak your answer naturally...'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => stopVoiceInput(true)}
+                          className="shrink-0 font-medium text-rose-300 underline hover:text-rose-200 cursor-pointer"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    )}
+                    <div className="relative rounded-lg border border-[#232832] bg-[#0B0D10]">
+                      <textarea
+                        rows={2}
+                        value={mockAnswerDraft}
+                        disabled={mockBusy || !hasCustomGeminiKey}
+                        onChange={(e) => setMockAnswerDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            void handleSubmitMockAnswer(e);
+                          }
+                        }}
+                        placeholder={
+                          hasCustomGeminiKey
+                            ? isListening
+                              ? 'Listening — speak or type your answer...'
+                              : 'Type or tap the mic to speak your interview answer...'
+                            : 'Add your Gemini API key above to continue...'
                         }
-                      }}
-                      placeholder={
-                        hasCustomGeminiKey
-                          ? 'Write your mock interview answer...'
-                          : 'Add your Gemini API key above to continue...'
-                      }
-                      className="w-full resize-none bg-transparent py-2 pl-3 pr-10 text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:outline-none disabled:opacity-50"
-                    />
-                    <button
-                      type="submit"
-                      disabled={mockBusy || !mockAnswerDraft.trim() || !hasCustomGeminiKey}
-                      aria-label="Submit mock answer"
-                      className="absolute bottom-2 right-2 rounded bg-sky-500 p-1.5 text-[#0B0D10] hover:bg-sky-400 disabled:opacity-40 cursor-pointer"
-                    >
-                      {mockBusy ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Send className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                        className="w-full resize-none bg-transparent py-2 pl-3 pr-20 text-xs text-[#E6E9EF] placeholder-[#6B7280] focus:outline-none disabled:opacity-50"
+                      />
+                      <div className="absolute bottom-2 right-2 flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={mockBusy || !hasCustomGeminiKey || !speechSupported}
+                          onClick={toggleVoiceInput}
+                          aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
+                          aria-pressed={isListening}
+                          title={
+                            !speechSupported
+                              ? 'Voice input requires Chrome, Edge, or Safari'
+                              : isListening
+                                ? 'Stop voice input'
+                                : 'Speak your answer (Voice Input)'
+                          }
+                          className={`rounded p-1.5 transition-colors cursor-pointer disabled:opacity-40 ${
+                            isListening
+                              ? 'border border-rose-500/40 bg-rose-500/15 text-rose-400 animate-pulse'
+                              : 'border border-[#232832] bg-[#141820] text-[#9CA3AF] hover:border-sky-500/50 hover:text-sky-300'
+                          }`}
+                        >
+                          {isListening ? (
+                            <MicOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Mic className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={
+                            mockBusy ||
+                            (!mockAnswerDraft.trim() && !interimTranscript.trim()) ||
+                            !hasCustomGeminiKey
+                          }
+                          aria-label="Submit mock answer"
+                          className="rounded bg-sky-500 p-1.5 text-[#0B0D10] hover:bg-sky-400 disabled:opacity-40 cursor-pointer"
+                        >
+                          {mockBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Send className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
               </form>
@@ -1382,7 +1616,10 @@ export function InterviewPanel({
                           )}
                         </div>
                         <div className="mt-0.5 text-[10px] text-[#6B7280]">
-                          {formatSessionTimestamp(session.updatedAt)} · Click to review &amp; get ideal answers
+                          {formatSessionTimestamp(session.updatedAt)} ·{' '}
+                          {session.status === 'completed'
+                            ? 'Click to review & get ideal answers'
+                            : 'In progress · Click to resume interview'}
                         </div>
                       </button>
                       <button

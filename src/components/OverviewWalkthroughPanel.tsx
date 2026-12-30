@@ -119,6 +119,7 @@ interface OverviewWalkthroughPanelProps {
   onAskQuestion: (q: string) => void;
   completedSteps: ReadonlySet<number>;
   onCompleteStep: (stepIndex: number) => void;
+  hideAskTutor?: boolean;
 }
 
 export function OverviewWalkthroughPanel({
@@ -128,6 +129,7 @@ export function OverviewWalkthroughPanel({
   onAskQuestion,
   completedSteps,
   onCompleteStep,
+  hideAskTutor = false,
 }: OverviewWalkthroughPanelProps) {
   const { user } = useApp();
   const [activeTab, setActiveTab] = useState<'overview' | 'wiki'>('overview');
@@ -309,36 +311,38 @@ export function OverviewWalkthroughPanel({
                     <h2 className="text-lg font-semibold text-[#F9FAFB]">{wikiPage.title}</h2>
                     <p className="mt-1 text-xs text-[#9CA3AF]">{wikiPage.subtitle}</p>
                   </div>
-                  <div className="flex items-center gap-2">
-                    {wikiPage.generatedBy === 'gemini' ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-400">
-                        <Sparkles className="h-3 w-3" />
-                        <span>AI Deep Dive</span>
-                      </span>
-                    ) : user ? (
+                  {!hideAskTutor && (
+                    <div className="flex items-center gap-2">
+                      {wikiPage.generatedBy === 'gemini' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-400">
+                          <Sparkles className="h-3 w-3" />
+                          <span>AI Deep Dive</span>
+                        </span>
+                      ) : user ? (
+                        <button
+                          type="button"
+                          disabled={wikiGenerating}
+                          onClick={() => void handleGenerateAiChapter()}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
+                        >
+                          {wikiGenerating ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5" />
+                          )}
+                          <span>{wikiGenerating ? 'Generating...' : 'Deepen with AI'}</span>
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        disabled={wikiGenerating}
-                        onClick={() => void handleGenerateAiChapter()}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-semibold text-[#0B0D10] hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
+                        onClick={() => onAskQuestion(`Explain the "${wikiPage.title}" part of this codebase in detail.`)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#232832] bg-[#141820] px-2.5 py-1.5 text-xs text-[#D1D5DB] hover:border-sky-500/50 hover:text-sky-300 cursor-pointer"
                       >
-                        {wikiGenerating ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5" />
-                        )}
-                        <span>{wikiGenerating ? 'Generating...' : 'Deepen with AI'}</span>
+                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                        <span>Ask Tutor</span>
                       </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => onAskQuestion(`Explain the "${wikiPage.title}" part of this codebase in detail.`)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#232832] bg-[#141820] px-2.5 py-1.5 text-xs text-[#D1D5DB] hover:border-sky-500/50 hover:text-sky-300 cursor-pointer"
-                    >
-                      <MessageSquarePlus className="h-3.5 w-3.5" />
-                      <span>Ask Tutor</span>
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 <WikiMarkdown
@@ -510,13 +514,15 @@ export function OverviewWalkthroughPanel({
                   </button>
                   <p className="mt-0.5 text-xs text-[#9CA3AF]">{ep.reason}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onAskQuestion(`Where does execution start in ${ep.file_path} and what does it trigger?`)}
-                  className="text-xs text-[#9CA3AF] hover:text-[#E6E9EF] whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Ask Tutor →
-                </button>
+                {!hideAskTutor && (
+                  <button
+                    type="button"
+                    onClick={() => onAskQuestion(`Where does execution start in ${ep.file_path} and what does it trigger?`)}
+                    className="text-xs text-[#9CA3AF] hover:text-[#E6E9EF] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Ask Tutor →
+                  </button>
+                )}
               </div>
             ))}
           </div>

@@ -691,6 +691,160 @@ describe('Frontend component and UI flow tests', () => {
     await waitFor(() => expect(screen.getByText('Interview Scorecard')).toBeInTheDocument());
   });
 
+  it('InterviewPanel hides Ideal Answer AI button while mock interview questions are active and supports voice input answers', async () => {
+    let lastRecognition: {
+      onresult: ((event: unknown) => void) | null;
+      onend: (() => void) | null;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+    } | null = null;
+
+    class MockSpeechRecognition {
+      continuous = false;
+      interimResults = false;
+      lang = 'en-US';
+      onresult: ((event: unknown) => void) | null = null;
+      onerror: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn(() => {
+        this.onend?.();
+      });
+      abort = vi.fn();
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        lastRecognition = this;
+      }
+    }
+
+    const win = window as unknown as { SpeechRecognition?: unknown };
+    const prevSpeechRecognition = win.SpeechRecognition;
+    win.SpeechRecognition = MockSpeechRecognition;
+
+    const activeSession: InterviewSessionRecord = {
+      id: 'int_active_1',
+      chatId: 'chat_active_1',
+      repositoryId: 'dietrichgebert__ponytail',
+      focus: 'architecture',
+      level: 'mid',
+      maxQuestions: 3,
+      questionsAsked: 1,
+      status: 'active',
+      focusFiles: ['server/app.ts'],
+      createdAt: 1700000000000,
+      updatedAt: 1700000005000,
+    };
+
+    let submittedAnswer = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/auth/csrf')) return mockJsonResponse({ csrfToken: 'tok-live' });
+      if (url.endsWith('/interviews')) return mockJsonResponse({ sessions: [activeSession] });
+      if (url.includes('/api/chats/chat_active_1/messages')) {
+        return mockJsonResponse({
+          messages: [
+            {
+              id: 'qm_live_1',
+              role: 'assistant',
+              content: 'Explain how `server/app.ts` authenticates incoming requests.',
+              contextLabel: 'Interview Q1/3 · Architecture',
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        });
+      }
+      if (url.includes('/api/interviews/chat_active_1/answer') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body)) as { answer: string };
+        submittedAnswer = parsed.answer;
+        return mockJsonResponse({
+          session: { ...activeSession, questionsAsked: 2 },
+          userMessage: {
+            id: 'um_live_1',
+            role: 'user',
+            content: parsed.answer,
+            contextLabel: 'Answer to Q1',
+            timestamp: new Date().toISOString(),
+          },
+          assistantMessage: {
+            id: 'qm_live_2',
+            role: 'assistant',
+            content: 'Follow-up: how are sessions revoked?',
+            contextLabel: 'Interview Q2/3 · Architecture',
+            timestamp: new Date().toISOString(),
+          },
+        });
+      }
+      return mockJsonResponse({});
+    });
+
+    const onActiveMockTestChange = vi.fn();
+    try {
+      render(
+        <MemoryRouter>
+          <InterviewPanel
+            repositoryId="dietrichgebert__ponytail"
+            repositoryName="ponytail"
+            context={{}}
+            hasCustomGeminiKey={true}
+            onCollapse={vi.fn()}
+            onOpenCitation={vi.fn()}
+            onTraceCode={vi.fn()}
+            onActiveMockTestChange={onActiveMockTestChange}
+            filePaths={['server/app.ts']}
+            currentSymbols={[]}
+            moduleNames={['server']}
+            libraries={[]}
+          />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Mock Interview' }));
+      const historyItem = await screen.findByRole('button', { name: /Architecture · mid/i });
+      fireEvent.click(historyItem);
+
+      await waitFor(() =>
+        expect(screen.getByText(/authenticates incoming requests/i)).toBeInTheDocument()
+      );
+
+      // AI answer generation button & Q&A Bank tab must NOT appear while questions are being asked
+      expect(screen.queryByRole('button', { name: /Get Ideal Answer/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Q&A Bank/i })).not.toBeInTheDocument();
+      expect(onActiveMockTestChange).toHaveBeenCalledWith(true);
+
+      // Voice input transcribes spoken words into the answer composer and submits cleanly
+      const micBtn = screen.getByRole('button', { name: 'Start voice input' });
+      fireEvent.click(micBtn);
+      expect(lastRecognition).not.toBeNull();
+      expect(lastRecognition!.start).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Stop voice input' })).toHaveAttribute('aria-pressed', 'true');
+
+      const spokenResult = Object.assign([{ transcript: 'It validates signed session cookies via auth middleware.' }], {
+        isFinal: true,
+      });
+      await waitFor(() => {
+        lastRecognition!.onresult?.({
+          resultIndex: 0,
+          results: [spokenResult],
+        });
+      });
+
+      await waitFor(() =>
+        expect(
+          screen.getByDisplayValue('It validates signed session cookies via auth middleware.')
+        ).toBeInTheDocument()
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Submit mock answer' }));
+      await waitFor(() =>
+        expect(submittedAnswer).toBe('It validates signed session cookies via auth middleware.')
+      );
+      expect(await screen.findByText(/Follow-up: how are sessions revoked/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Get Ideal Answer/i })).not.toBeInTheDocument();
+    } finally {
+      win.SpeechRecognition = prevSpeechRecognition;
+    }
+  });
+
   it('ChatPanel disables chat input and prompts for a Gemini API key when hasCustomGeminiKey is false', () => {
     render(
       <MemoryRouter>

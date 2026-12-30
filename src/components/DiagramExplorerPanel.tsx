@@ -59,6 +59,7 @@ interface DiagramExplorerPanelProps {
   nodesCollapsed?: boolean;
   onToggleNodes?: () => void;
   onOpenNodes?: () => void;
+  hideAskTutor?: boolean;
 }
 
 const DIAGRAM_TABS: { id: DiagramType; label: string }[] = [
@@ -500,6 +501,7 @@ export function DiagramExplorerPanel({
   nodesCollapsed,
   onToggleNodes,
   onOpenNodes,
+  hideAskTutor = false,
 }: DiagramExplorerPanelProps) {
   const { appTheme } = useApp();
   const [localNodesCollapsed, setLocalNodesCollapsed] = useState(false);
@@ -1649,19 +1651,21 @@ export function DiagramExplorerPanel({
                       <span>Open Source Code</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAskAboutDiagramItem(
-                        `Explain the "${selectedNode.label}" ${selectedNode.category} in this diagram, its role, and its connections.`,
-                        selectedNode
-                      )
-                    }
-                    className="flex items-center justify-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 transition-colors cursor-pointer"
-                  >
-                    <MessageSquarePlus className="h-3.5 w-3.5 text-sky-400" />
-                    <span>Ask Tutor about this node</span>
-                  </button>
+                  {!hideAskTutor && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAskAboutDiagramItem(
+                          `Explain the "${selectedNode.label}" ${selectedNode.category} in this diagram, its role, and its connections.`,
+                          selectedNode
+                        )
+                      }
+                      className="flex items-center justify-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 transition-colors cursor-pointer"
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Ask Tutor about this node</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Associated Files */}
@@ -1813,20 +1817,22 @@ export function DiagramExplorerPanel({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAskAboutDiagramItem(
-                      `Why does ${selectedEdge.source} have a "${selectedEdge.relationship}" relationship to ${selectedEdge.target}?`,
-                      undefined,
-                      selectedEdge
-                    )
-                  }
-                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 cursor-pointer"
-                >
-                  <MessageSquarePlus className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Ask Tutor about connection</span>
-                </button>
+                {!hideAskTutor && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAskAboutDiagramItem(
+                        `Why does ${selectedEdge.source} have a "${selectedEdge.relationship}" relationship to ${selectedEdge.target}?`,
+                        undefined,
+                        selectedEdge
+                      )
+                    }
+                    className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#232832] bg-[#161A21] px-3 py-1.5 text-xs font-medium text-[#E6E9EF] hover:border-sky-500/50 cursor-pointer"
+                  >
+                    <MessageSquarePlus className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Ask Tutor about connection</span>
+                  </button>
+                )}
               </div>
             )}
             </div>

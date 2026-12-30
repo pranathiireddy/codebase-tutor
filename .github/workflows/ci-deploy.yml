@@ -6,12 +6,14 @@ on:
       - '**'
   pull_request:
     branches:
+      - v1.3.2
       - v1.3.1
       - main
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/v1.3.1' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/v1.3.2' && github.ref != 'refs/heads/v1.3.1' }}
 
 jobs:
   ci:
@@ -45,7 +47,7 @@ jobs:
   deploy:
     name: Deploy to Render & Verify Health
     needs: ci
-    if: github.event_name == 'push' && github.ref == 'refs/heads/v1.3.1'
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/v1.3.2' || github.ref == 'refs/heads/v1.3.1')) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -61,13 +63,14 @@ jobs:
             exit 1
           fi
 
-          echo "Triggering Render deploy for service ${RENDER_SERVICE_ID} (commit ${GITHUB_SHA})..."
+          echo "Triggering Render deploy for service ${RENDER_SERVICE_ID} (commit ${GITHUB_SHA} on ${GITHUB_REF_NAME})..."
+          PAYLOAD=$(node -e 'console.log(JSON.stringify({ clearCache: "do_not_clear", commitId: process.argv[1] }));' "${GITHUB_SHA}")
           TRIGGER_RESP=$(curl -sS -w "\n%{http_code}" -X POST \
             "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
             -H "Authorization: Bearer ${RENDER_API_KEY}" \
             -H "Accept: application/json" \
             -H "Content-Type: application/json" \
-            -d '{"clearCache":"do_not_clear"}')
+            -d "${PAYLOAD}")
 
           HTTP_CODE=$(echo "${TRIGGER_RESP}" | tail -n1)
           BODY=$(echo "${TRIGGER_RESP}" | sed '$d')

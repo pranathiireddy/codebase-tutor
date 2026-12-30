@@ -205,6 +205,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
   }, [leftPanelMode, targetRepoId]);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
   const [nodesCollapsed, setNodesCollapsed] = useState(false);
+  const [isMockTestActive, setIsMockTestActive] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingDivider = useRef<'left' | 'mid' | null>(null);
 
@@ -1727,6 +1728,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                     onCollapse={() => setChatCollapsed(true)}
                     onOpenCitation={(fp, s, e) => openCodeLocation(fp, s, e)}
                     onTraceCode={handleTraceCode}
+                    onActiveMockTestChange={setIsMockTestActive}
                     filePaths={filesMeta.map((f) => f.path)}
                     currentFilePath={selectedFilePath ?? undefined}
                     currentSymbols={(fileData?.symbols ?? []).map((s) => s.name)}
@@ -1850,6 +1852,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 nodesCollapsed={nodesCollapsed}
                 onToggleNodes={() => setNodesCollapsed((collapsed) => !collapsed)}
                 onOpenNodes={() => setNodesCollapsed(false)}
+                hideAskTutor={isMockTestActive}
                 codePanel={
                   explorationMode === 'code' ? (
                     <SourceCodePanel
@@ -1860,6 +1863,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                       selectedSymbolId={selectedSymbolId}
                       onSelectSymbol={handleSelectSymbol}
                       onAttachCodeToChat={(att) => setAttachedCode(att)}
+                      hideAskTutor={isMockTestActive}
                       onAskAboutCode={(att, q) => {
                         setAttachedCode(att);
                         void sendQuestion(q, {
@@ -1882,6 +1886,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                       onAskQuestion={(q) => void sendQuestion(q)}
                       completedSteps={completedTourSteps}
                       onCompleteStep={(stepIndex) => void markTourStepComplete(stepIndex)}
+                      hideAskTutor={isMockTestActive}
                     />
                   )
                 }

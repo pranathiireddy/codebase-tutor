@@ -28,6 +28,7 @@ interface SourceCodePanelProps {
   onSelectSymbol: (symbol: ExtractedSymbol) => void;
   onAttachCodeToChat: (attachment: CodeAttachment) => void;
   onAskAboutCode: (attachment: CodeAttachment, question: string) => void;
+  hideAskTutor?: boolean;
 }
 
 function toMonacoLanguage(lang: string, filePath: string): string {
@@ -56,6 +57,7 @@ export function SourceCodePanel({
   onSelectSymbol,
   onAttachCodeToChat,
   onAskAboutCode,
+  hideAskTutor = false,
 }: SourceCodePanelProps) {
   const { preferences, codeTheme, setCodeTheme } = useApp();
   const editorRef = useRef<MonacoType.editor.IStandaloneCodeEditor | null>(null);
@@ -280,24 +282,26 @@ export function SourceCodePanel({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              const att = buildAttachmentFromSelection();
-              if (att) {
-                onAskAboutCode(
-                  att,
-                  selectedLines
-                    ? `Explain lines ${selectedLines.start}-${selectedLines.end} in ${file.path}.`
-                    : `Explain how ${file.path} works.`
-                );
-              }
-            }}
-            className="flex items-center gap-1 rounded bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            <span>{selectedLines ? 'Ask about selection' : 'Explain file'}</span>
-          </button>
+          {!hideAskTutor && (
+            <button
+              type="button"
+              onClick={() => {
+                const att = buildAttachmentFromSelection();
+                if (att) {
+                  onAskAboutCode(
+                    att,
+                    selectedLines
+                      ? `Explain lines ${selectedLines.start}-${selectedLines.end} in ${file.path}.`
+                      : `Explain how ${file.path} works.`
+                  );
+                }
+              }}
+              className="flex items-center gap-1 rounded bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span>{selectedLines ? 'Ask about selection' : 'Explain file'}</span>
+            </button>
+          )}
 
           <button
             type="button"
