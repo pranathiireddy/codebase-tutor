@@ -16,6 +16,7 @@ import {
   Moon,
   Settings,
   Sun,
+  Workflow,
 } from 'lucide-react';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileExplorerPanel } from '../components/FileExplorerPanel';
@@ -203,6 +204,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
     }
   }, [leftPanelMode, targetRepoId]);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
+  const [nodesCollapsed, setNodesCollapsed] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingDivider = useRef<'left' | 'mid' | null>(null);
 
@@ -716,7 +718,7 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
       }
       if (symbolId) {
         setSelectedSymbolId(symbolId);
-        setSelectedGraphNodeId(symbolId);
+        setSelectedGraphNodeId((prev) => prev ?? symbolId);
       }
     },
     [filesMeta]
@@ -1485,47 +1487,8 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
           )}
         </div>
 
-        {/* Right Panel Mode Switcher */}
+        {/* Right Header Actions */}
         <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center rounded-md border border-[#232832] bg-[#0B0D10] p-0.5">
-            <button
-              type="button"
-              onClick={() => setExplorationMode('diagrams')}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                explorationMode === 'diagrams'
-                  ? 'bg-sky-500/15 text-sky-300'
-                  : 'text-[#9CA3AF] hover:text-[#E6E9EF]'
-              }`}
-            >
-              <Network className="h-3.5 w-3.5" />
-              <span>Architecture & Diagrams</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setExplorationMode('code')}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                explorationMode === 'code'
-                  ? 'bg-sky-500/15 text-sky-300'
-                  : 'text-[#9CA3AF] hover:text-[#E6E9EF]'
-              }`}
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              <span>Source Code</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setExplorationMode('overview')}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                explorationMode === 'overview'
-                  ? 'bg-sky-500/15 text-sky-300'
-                  : 'text-[#9CA3AF] hover:text-[#E6E9EF]'
-              }`}
-            >
-              <Compass className="h-3.5 w-3.5" />
-              <span>Overview & Walkthrough</span>
-            </button>
-          </div>
-
           {repository && (
             <a
               href={repository.url}
@@ -1587,14 +1550,6 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
       ) : (
         <div className="flex flex-1 min-h-0 gap-2 overflow-hidden p-2 select-text">
           <nav aria-label="Workspace navigation" className="flex h-full w-11 shrink-0 flex-col items-center gap-1 rounded-2xl border border-[#232832] bg-[#111419] py-2 select-none">
-            <Link
-              to="/"
-              title="Home"
-              aria-label="Home"
-              className="rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300"
-            >
-              <Home className="h-4 w-4" />
-            </Link>
             <button
               type="button"
               onClick={() => setFilesCollapsed((collapsed) => !collapsed)}
@@ -1653,6 +1608,63 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
             </button>
             <button
               type="button"
+              onClick={() => setNodesCollapsed((collapsed) => !collapsed)}
+              title={nodesCollapsed ? 'Show Nodes Panel' : 'Hide Nodes Panel'}
+              aria-label="Nodes Panel"
+              aria-pressed={!nodesCollapsed}
+              className={`rounded-md p-2 transition-colors cursor-pointer ${
+                nodesCollapsed
+                  ? 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
+                  : 'bg-sky-500/15 text-sky-300'
+              }`}
+            >
+              <Workflow className="h-4 w-4" />
+            </button>
+            <div className="my-1 h-px w-6 bg-[#232832]" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => setExplorationMode('diagrams')}
+              title="Architecture & Diagrams"
+              aria-label="Architecture & Diagrams"
+              aria-pressed={explorationMode === 'diagrams'}
+              className={`rounded-md p-2 transition-colors cursor-pointer ${
+                explorationMode === 'diagrams'
+                  ? 'bg-sky-500/15 text-sky-300'
+                  : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
+              }`}
+            >
+              <Network className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setExplorationMode('code')}
+              title="Source Code"
+              aria-label="Source Code"
+              aria-pressed={explorationMode === 'code'}
+              className={`rounded-md p-2 transition-colors cursor-pointer ${
+                explorationMode === 'code'
+                  ? 'bg-sky-500/15 text-sky-300'
+                  : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
+              }`}
+            >
+              <Code2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setExplorationMode('overview')}
+              title="Overview & Walkthrough"
+              aria-label="Overview & Walkthrough"
+              aria-pressed={explorationMode === 'overview'}
+              className={`rounded-md p-2 transition-colors cursor-pointer ${
+                explorationMode === 'overview'
+                  ? 'bg-sky-500/15 text-sky-300'
+                  : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300'
+              }`}
+            >
+              <Compass className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setAppTheme(appTheme === 'dark' ? 'light' : 'dark')}
               title={appTheme === 'dark' ? 'Switch to Light Mode (Icy Glass)' : 'Switch to Dark Mode'}
               aria-label={appTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
@@ -1667,6 +1679,14 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
               className="rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300"
             >
               <Settings className="h-4 w-4" />
+            </Link>
+            <Link
+              to="/"
+              title="Home"
+              aria-label="Home"
+              className="rounded-md p-2 text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300"
+            >
+              <Home className="h-4 w-4" />
             </Link>
           </nav>
 
@@ -1803,7 +1823,6 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                 </div>
               }
             >
-            {explorationMode === 'diagrams' ? (
               <DiagramExplorerPanel
                 repositoryId={repository.id}
                 filesMeta={filesMeta}
@@ -1827,40 +1846,46 @@ export function WorkspacePage({ readOnly = false }: { readOnly?: boolean }) {
                   };
                   void sendQuestion(q, overrideCtx);
                 }}
+                displayMode={explorationMode}
+                nodesCollapsed={nodesCollapsed}
+                onToggleNodes={() => setNodesCollapsed((collapsed) => !collapsed)}
+                onOpenNodes={() => setNodesCollapsed(false)}
+                codePanel={
+                  explorationMode === 'code' ? (
+                    <SourceCodePanel
+                      fileData={fileData}
+                      loading={fileLoading}
+                      repoUrl={repository.url}
+                      highlightRange={highlightRange}
+                      selectedSymbolId={selectedSymbolId}
+                      onSelectSymbol={handleSelectSymbol}
+                      onAttachCodeToChat={(att) => setAttachedCode(att)}
+                      onAskAboutCode={(att, q) => {
+                        setAttachedCode(att);
+                        void sendQuestion(q, {
+                          ...currentChatContext,
+                          selectedFilePath: att.file_path,
+                          selectedCodeRange: { start_line: att.start_line, end_line: att.end_line },
+                          attachedCode: att,
+                        });
+                      }}
+                    />
+                  ) : (
+                    <OverviewWalkthroughPanel
+                      repository={repository}
+                      onOpenCodeLocation={openCodeLocation}
+                      onOpenDiagram={(type) => {
+                        hasManuallyChangedDiagramRef.current = true;
+                        setActiveDiagramType(type);
+                        setExplorationMode('diagrams');
+                      }}
+                      onAskQuestion={(q) => void sendQuestion(q)}
+                      completedSteps={completedTourSteps}
+                      onCompleteStep={(stepIndex) => void markTourStepComplete(stepIndex)}
+                    />
+                  )
+                }
               />
-            ) : explorationMode === 'code' ? (
-              <SourceCodePanel
-                fileData={fileData}
-                loading={fileLoading}
-                repoUrl={repository.url}
-                highlightRange={highlightRange}
-                selectedSymbolId={selectedSymbolId}
-                onSelectSymbol={handleSelectSymbol}
-                onAttachCodeToChat={(att) => setAttachedCode(att)}
-                onAskAboutCode={(att, q) => {
-                  setAttachedCode(att);
-                  void sendQuestion(q, {
-                    ...currentChatContext,
-                    selectedFilePath: att.file_path,
-                    selectedCodeRange: { start_line: att.start_line, end_line: att.end_line },
-                    attachedCode: att,
-                  });
-                }}
-              />
-            ) : (
-              <OverviewWalkthroughPanel
-                repository={repository}
-                onOpenCodeLocation={openCodeLocation}
-                onOpenDiagram={(type) => {
-                  hasManuallyChangedDiagramRef.current = true;
-                  setActiveDiagramType(type);
-                  setExplorationMode('diagrams');
-                }}
-                onAskQuestion={(q) => void sendQuestion(q)}
-                completedSteps={completedTourSteps}
-                onCompleteStep={(stepIndex) => void markTourStepComplete(stepIndex)}
-              />
-            )}
             </Suspense>
           </div>
           </div>

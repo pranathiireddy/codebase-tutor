@@ -288,6 +288,14 @@ describe('Frontend component and UI flow tests', () => {
     );
 
     expect(screen.getByText('100%')).toBeInTheDocument();
+    const svgEl = screen.getByTestId('mock-mermaid-svg');
+    const scrollContainer = svgEl.parentElement?.parentElement;
+    expect(scrollContainer).toBeTruthy();
+    // Small touchpad pinch wheel delta should adjust zoom gently (~2%), not jump 20%
+    fireEvent.wheel(scrollContainer!, { deltaY: -9, ctrlKey: true });
+    expect(screen.getByText('102%')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Reset Mermaid zoom/i }));
+    expect(screen.getByText('100%')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Zoom in Mermaid diagram/i }));
     expect(screen.getByText('120%')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Reset Mermaid zoom/i }));
@@ -798,6 +806,159 @@ describe('Frontend component and UI flow tests', () => {
     // Clicking empty pane clears selection and un-dims all nodes
     fireEvent.click(screen.getByTestId('mock-rf-pane'));
     expect(otherWrapper.firstElementChild).toHaveAttribute('data-dimmed', 'false');
+  });
+
+  it('DiagramExplorerPanel keeps Node Explanation open alongside Source Code and collapses/expands the Nodes panel', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/auth/me')) return mockJsonResponse({ error: 'Unauthorized' }, 401);
+      if (url.includes('/diagrams/system_architecture/nodes/')) {
+        return mockJsonResponse({ symbols: [], incoming: [], outgoing: [] });
+      }
+      if (url.includes('/diagrams/system_architecture')) {
+        return mockJsonResponse({
+          diagram: {
+            id: 'diag:test:persist',
+            repositoryId: 'test__repo',
+            type: 'system_architecture',
+            title: 'System Architecture',
+            subtitle: 'Test',
+            available: true,
+            summary: 'Test diagram',
+            coverageNotes: [],
+            nodes: [
+              {
+                id: 'n_entry',
+                graphNodeId: 'file:src/index.ts',
+                label: 'src/index.ts',
+                category: 'file',
+                layer: 0,
+                x: 40,
+                y: 40,
+                file_path: 'src/index.ts',
+                start_line: 1,
+                end_line: 25,
+                description: 'Primary entry point explaining bootstrap flow.',
+                confidence: 'verified',
+              },
+            ],
+            edges: [],
+            mermaidCode: 'flowchart TD\n  N0["src/index.ts"]',
+          },
+        });
+      }
+      return mockJsonResponse({});
+    });
+
+    mermaidMocks.render.mockResolvedValueOnce({
+      svg: '<svg data-testid="mock-mermaid-clickable"><g class="node" id="flowchart-N0-0"><text class="nodeLabel">src/index.ts</text></g></svg>',
+    });
+
+    function SplitHarness() {
+      const [mode, setMode] = React.useState<'diagrams' | 'code'>('diagrams');
+      const [collapsed, setCollapsed] = React.useState(false);
+      return (
+        <div>
+          <nav aria-label="Workspace navigation">
+            <button
+              type="button"
+              aria-label="Nodes Panel"
+              aria-pressed={!collapsed}
+              onClick={() => setCollapsed((c) => !c)}
+            >
+              Nodes Panel
+            </button>
+            <button
+              type="button"
+              aria-label="Architecture & Diagrams"
+              aria-pressed={mode === 'diagrams'}
+              onClick={() => setMode('diagrams')}
+            >
+              Architecture & Diagrams
+            </button>
+            <button
+              type="button"
+              aria-label="Source Code"
+              aria-pressed={mode === 'code'}
+              onClick={() => setMode('code')}
+            >
+              Source Code
+            </button>
+          </nav>
+          <DiagramExplorerPanel
+            repositoryId="test__repo"
+            filesMeta={[]}
+            showMinimap={false}
+            activeDiagramType="system_architecture"
+            onChangeDiagramType={vi.fn()}
+            selectedGraphNodeId={null}
+            onSelectGraphNode={vi.fn()}
+            onOpenCodeLocation={() => setMode('code')}
+            onAskAboutDiagramItem={vi.fn()}
+            displayMode={mode}
+            nodesCollapsed={collapsed}
+            onToggleNodes={() => setCollapsed((c) => !c)}
+            onOpenNodes={() => setCollapsed(false)}
+            codePanel={
+              <div data-testid="mock-source-code-panel">
+                <span>Read-only source viewer</span>
+              </div>
+            }
+          />
+        </div>
+      );
+    }
+
+    render(
+      <MemoryRouter>
+        <AppProvider>
+          <SplitHarness />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    const entryWrapper = await screen.findByTestId('rf-node-n_entry');
+    fireEvent.click(entryWrapper);
+
+    expect(await screen.findByText('Node Explanation')).toBeInTheDocument();
+    expect(screen.getByText('Primary entry point explaining bootstrap flow.')).toBeInTheDocument();
+
+    // Opening source code from the Node Explanation panel keeps the exact panel mounted alongside the code
+    fireEvent.click(screen.getByRole('button', { name: /Open Source Code/i }));
+    expect(screen.getByTestId('mock-source-code-panel')).toBeInTheDocument();
+    expect(screen.getByText('Node Explanation')).toBeInTheDocument();
+    expect(screen.getByText('Primary entry point explaining bootstrap flow.')).toBeInTheDocument();
+
+    // Collapse via the header icon, then re-open and re-collapse via the left-bar Nodes Panel icon
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Nodes Panel' }));
+    expect(screen.queryByText('Node Explanation')).not.toBeInTheDocument();
+
+    const leftBarNodesBtn = screen.getByRole('button', { name: 'Nodes Panel' });
+    expect(leftBarNodesBtn).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(leftBarNodesBtn);
+    expect(leftBarNodesBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Node Explanation')).toBeInTheDocument();
+    expect(screen.getByText('Primary entry point explaining bootstrap flow.')).toBeInTheDocument();
+
+    fireEvent.click(leftBarNodesBtn);
+    expect(screen.queryByText('Node Explanation')).not.toBeInTheDocument();
+
+    // Switching back to diagrams while Nodes panel is collapsed and clicking a node pops open the Nodes panel automatically
+    fireEvent.click(screen.getByRole('button', { name: 'Architecture & Diagrams' }));
+    fireEvent.click(await screen.findByTestId('rf-node-n_entry'));
+    expect(await screen.findByText('Node Explanation')).toBeInTheDocument();
+    expect(leftBarNodesBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Collapsing again and clicking a node inside a Mermaid diagram also pops open the Nodes panel
+    fireEvent.click(leftBarNodesBtn);
+    expect(screen.queryByText('Node Explanation')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Mermaid' }));
+    const mermaidSvg = await screen.findByTestId('mock-mermaid-clickable');
+    const mermaidNode = mermaidSvg.querySelector('g.node')!;
+    fireEvent.click(mermaidNode);
+    expect(await screen.findByText('Node Explanation')).toBeInTheDocument();
+    expect(leftBarNodesBtn).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('FileExplorerPanel auto-expands ancestor folders and highlights selected nested file', async () => {

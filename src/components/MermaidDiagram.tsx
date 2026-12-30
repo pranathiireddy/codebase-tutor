@@ -52,7 +52,13 @@ function configureMermaidTheme(appTheme: 'light' | 'dark') {
   });
 }
 
-export function MermaidDiagram({ code }: { code: string }) {
+export function MermaidDiagram({
+  code,
+  onNodeClick,
+}: {
+  code: string;
+  onNodeClick?: (target: { id: string; text: string }) => void;
+}) {
   const { appTheme } = useApp();
   const reactId = useId().replace(/:/g, '_');
   const [svg, setSvg] = useState<string>('');
@@ -62,15 +68,23 @@ export function MermaidDiagram({ code }: { code: string }) {
   const [zoom, setZoom] = useState<number>(1);
   const [copied, setCopied] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const dragState = useRef<{ active: boolean; x: number; y: number; scrollLeft: number; scrollTop: number }>({
+  const dragState = useRef<{
+    active: boolean;
+    moved: boolean;
+    x: number;
+    y: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({
     active: false,
+    moved: false,
     x: 0,
     y: 0,
     scrollLeft: 0,
     scrollTop: 0,
   });
 
-  const clampZoom = (next: number) => Math.min(3, Math.max(0.5, Math.round(next * 100) / 100));
+  const clampZoom = (next: number) => Math.min(3, Math.max(0.5, Math.round(next * 1000) / 1000));
 
   useEffect(() => {
     setZoom(1);
@@ -83,7 +97,12 @@ export function MermaidDiagram({ code }: { code: string }) {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       e.stopPropagation();
-      setZoom((z) => clampZoom(z + (e.deltaY < 0 ? 0.2 : -0.2)));
+      if (e.deltaY === 0) return;
+      const normalizedDelta =
+        e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+      // Proportional delta scaling with a gentle per-event cap prevents high-frequency touchpad pinch/scroll events from slamming min/max zoom.
+      const step = Math.max(-0.1, Math.min(0.1, -normalizedDelta * 0.0022));
+      setZoom((z) => clampZoom(z + step));
     };
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
@@ -195,20 +214,25 @@ export function MermaidDiagram({ code }: { code: string }) {
         ref={scrollRef}
         onMouseDown={(e) => {
           const el = scrollRef.current;
-          if (!el || zoom <= 1) return;
           dragState.current = {
-            active: true,
+            active: Boolean(el && zoom > 1),
+            moved: false,
             x: e.clientX,
             y: e.clientY,
-            scrollLeft: el.scrollLeft,
-            scrollTop: el.scrollTop,
+            scrollLeft: el?.scrollLeft ?? 0,
+            scrollTop: el?.scrollTop ?? 0,
           };
         }}
         onMouseMove={(e) => {
           const el = scrollRef.current;
           if (!el || !dragState.current.active) return;
-          el.scrollLeft = dragState.current.scrollLeft - (e.clientX - dragState.current.x);
-          el.scrollTop = dragState.current.scrollTop - (e.clientY - dragState.current.y);
+          const dx = e.clientX - dragState.current.x;
+          const dy = e.clientY - dragState.current.y;
+          if (Math.hypot(dx, dy) > 4) {
+            dragState.current.moved = true;
+          }
+          el.scrollLeft = dragState.current.scrollLeft - dx;
+          el.scrollTop = dragState.current.scrollTop - dy;
         }}
         onMouseUp={() => {
           dragState.current.active = false;
@@ -216,7 +240,37 @@ export function MermaidDiagram({ code }: { code: string }) {
         onMouseLeave={() => {
           dragState.current.active = false;
         }}
-        className={`w-full min-h-[260px] overflow-auto p-4 ${zoom > 1 ? 'cursor-grab active:cursor-grabbing select-none' : ''}`}
+        onClick={(e) => {
+          if (!onNodeClick || dragState.current.moved) return;
+          const rawTarget = e.target;
+          if (!(rawTarget instanceof Element)) return;
+          const nodeEl = rawTarget.closest(
+            'g.node, g.classGroup, [id^="flowchart-"], [id^="classId-"], g.actor, rect.actor, text.actor, [name^="participant_"]'
+          );
+          if (!nodeEl) return;
+          const attrId = nodeEl.getAttribute('id') || nodeEl.getAttribute('name') || '';
+          let labelText =
+            nodeEl.querySelector('.nodeLabel, .label text, text')?.textContent?.trim() ||
+            nodeEl.textContent?.trim() ||
+            '';
+          if (!labelText && attrId) {
+            const rootSvg = nodeEl.closest('svg');
+            const siblingText = rootSvg
+              ? Array.from(rootSvg.querySelectorAll('text.actor')).find(
+                  (el) => el.getAttribute('name') === attrId
+                )
+              : undefined;
+            labelText = siblingText?.textContent?.trim() || '';
+          }
+          if (attrId || labelText) {
+            onNodeClick({ id: attrId, text: labelText });
+          }
+        }}
+        className={`w-full min-h-[260px] overflow-auto p-4 ${zoom > 1 ? 'cursor-grab active:cursor-grabbing select-none' : ''} ${
+          onNodeClick
+            ? '[&_g.node]:cursor-pointer [&_g.classGroup]:cursor-pointer [&_[id^="classId-"]]:cursor-pointer [&_.actor]:cursor-pointer'
+            : ''
+        }`}
       >
         {rendering && !svg ? (
           <div className="flex min-h-[220px] items-center justify-center text-xs text-[#9CA3AF]">
@@ -229,7 +283,7 @@ export function MermaidDiagram({ code }: { code: string }) {
                 ? `${Math.round(Math.min(Math.max(svgNaturalWidth, 560), 1100) * zoom)}px`
                 : `${Math.round(zoom * 100)}%`,
             }}
-            className="mx-auto transition-[width] duration-150 [&_svg]:mx-auto [&_svg]:block [&_svg]:h-auto [&_svg]:w-full [&_svg]:!max-w-none"
+            className="mx-auto [&_svg]:mx-auto [&_svg]:block [&_svg]:h-auto [&_svg]:w-full [&_svg]:!max-w-none"
             dangerouslySetInnerHTML={{ __html: svg }}
           />
         )}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ReactFlow,
   BaseEdge,
@@ -29,6 +29,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  PanelLeft,
 } from 'lucide-react';
 import mermaid from 'mermaid';
 import type {
@@ -53,6 +54,11 @@ interface DiagramExplorerPanelProps {
   onSelectGraphNode: (node: DiagramVisualNode | null) => void;
   onOpenCodeLocation: (filePath: string, startLine?: number, endLine?: number, symbolId?: string) => void;
   onAskAboutDiagramItem: (question: string, node?: DiagramVisualNode, edge?: DiagramVisualEdge) => void;
+  displayMode?: 'diagrams' | 'code' | 'overview';
+  codePanel?: ReactNode;
+  nodesCollapsed?: boolean;
+  onToggleNodes?: () => void;
+  onOpenNodes?: () => void;
 }
 
 const DIAGRAM_TABS: { id: DiagramType; label: string }[] = [
@@ -489,8 +495,25 @@ export function DiagramExplorerPanel({
   onSelectGraphNode,
   onOpenCodeLocation,
   onAskAboutDiagramItem,
+  displayMode = 'diagrams',
+  codePanel,
+  nodesCollapsed,
+  onToggleNodes,
+  onOpenNodes,
 }: DiagramExplorerPanelProps) {
   const { appTheme } = useApp();
+  const [localNodesCollapsed, setLocalNodesCollapsed] = useState(false);
+  const isNodesCollapsed = nodesCollapsed ?? localNodesCollapsed;
+  const handleToggleNodes = onToggleNodes ?? (() => setLocalNodesCollapsed((collapsed) => !collapsed));
+  const openNodesPanel = useCallback(() => {
+    if (onOpenNodes) {
+      onOpenNodes();
+    } else if (onToggleNodes) {
+      if (isNodesCollapsed) onToggleNodes();
+    } else {
+      setLocalNodesCollapsed(false);
+    }
+  }, [onOpenNodes, onToggleNodes, isNodesCollapsed]);
   const [diagram, setDiagram] = useState<DiagramPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -524,6 +547,7 @@ export function DiagramExplorerPanel({
   }, [activeDiagramType]);
 
   useEffect(() => {
+    if (displayMode !== 'diagrams') return;
     const el = rfWrapperRef.current;
     if (!el) return;
     const handleWheel = (e: WheelEvent) => {
@@ -549,7 +573,7 @@ export function DiagramExplorerPanel({
     return () => {
       el.removeEventListener('wheel', handleWheel, { capture: true });
     };
-  }, [diagram?.id, viewMode, activeDiagramType, loading]);
+  }, [diagram?.id, viewMode, activeDiagramType, loading, displayMode]);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -722,6 +746,7 @@ export function DiagramExplorerPanel({
   }, [diagram, selectedGraphNodeId]);
 
   const handleSelectNode = useCallback(async (visualNode: DiagramVisualNode) => {
+    openNodesPanel();
     setSelectedNode(visualNode);
     setSelectedEdge(null);
     setHoveredNodeId(null);
@@ -743,7 +768,7 @@ export function DiagramExplorerPanel({
     } catch {
       // ignore inspector fetch error
     }
-  }, [repositoryId, activeDiagramType, onSelectGraphNode]);
+  }, [repositoryId, activeDiagramType, onSelectGraphNode, openNodesPanel]);
 
   const handleChangeDiagramType = (type: DiagramType) => {
     setSelectedNode(null);
@@ -844,12 +869,12 @@ export function DiagramExplorerPanel({
   }, [visibleNodes]);
 
   useEffect(() => {
-    if (!diagram?.available || isMermaidOnly || viewMode !== 'interactive') return;
+    if (displayMode !== 'diagrams' || !diagram?.available || isMermaidOnly || viewMode !== 'interactive') return;
     const raf = window.requestAnimationFrame(() => {
       rfInstanceRef.current?.fitView({ padding: 0.22, duration: 120 });
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [diagram?.id, diagram?.available, isMermaidOnly, viewMode, showExternalNodes]);
+  }, [diagram?.id, diagram?.available, isMermaidOnly, viewMode, showExternalNodes, displayMode]);
 
   const rfEdges: Edge<RoutedEdgeData>[] = useMemo(() => {
     if (!diagram) return [];
@@ -902,6 +927,90 @@ export function DiagramExplorerPanel({
   }, [diagram, visibleNodes, visibleEdges, activeFocusNodeId, activeFocusEdgeId, appTheme]);
 
   const activeScenario = diagram?.scenarios?.[activeScenarioIdx];
+
+  const handleMermaidNodeClick = useCallback(
+    ({ id, text }: { id: string; text: string }) => {
+      if (!diagram) return;
+      const safeId = (s: string) => s.replace(/[^A-Za-z0-9_]/g, '_');
+
+      // 1. Flowchart buildMermaidFromDiagram IDs: flowchart-N<idx>-...
+      const flowIdxMatch = id.match(/(?:^|-)N(\d+)(?:-|$)/);
+      if (flowIdxMatch) {
+        const candidate = diagram.nodes[Number(flowIdxMatch[1])];
+        if (candidate) {
+          void handleSelectNode(candidate);
+          return;
+        }
+      }
+
+      // 2. Flowchart sanitized node IDs (e.g. CI/CD) or Class Diagram classId-<ClassName>-...
+      const classIdMatch = id.match(/^classId-(.+?)-\d+$/);
+      const flowCustomMatch = id.match(/^flowchart-(.+?)-\d+$/);
+      const extractedId = classIdMatch?.[1] ?? flowCustomMatch?.[1] ?? id;
+      if (extractedId) {
+        const byId = diagram.nodes.find(
+          (n) =>
+            n.id === extractedId ||
+            safeId(n.id) === extractedId ||
+            safeId(n.label) === extractedId
+        );
+        if (byId) {
+          void handleSelectNode(byId);
+          return;
+        }
+      }
+
+      // 3. Sequence diagram participant_<idx> or participant text
+      const partMatch = id.match(/participant_(\d+)/);
+      const seqParticipant =
+        (partMatch && activeScenario?.participants[Number(partMatch[1])]) ||
+        activeScenario?.participants.find((p) => p === text.trim());
+      if (seqParticipant) {
+        const existing = diagram.nodes.find(
+          (n) => n.id === `seq_p:${seqParticipant}` || n.label === seqParticipant
+        );
+        if (existing) {
+          void handleSelectNode(existing);
+          return;
+        }
+        const stepWithFile = activeScenario?.steps.find(
+          (st) => (st.from === seqParticipant || st.to === seqParticipant) && st.file_path
+        );
+        void handleSelectNode({
+          id: `seq_p:${seqParticipant}`,
+          graphNodeId: `seq_p:${seqParticipant}`,
+          label: seqParticipant,
+          sublabel: stepWithFile?.file_path
+            ? `${stepWithFile.file_path}:${stepWithFile.start_line ?? 1}`
+            : 'Sequence Participant',
+          category: stepWithFile?.file_path ? 'function' : 'external',
+          layer: 0,
+          x: 0,
+          y: 0,
+          file_path: stepWithFile?.file_path,
+          start_line: stepWithFile?.start_line,
+          end_line: stepWithFile?.end_line,
+          description: `Participant in ${activeScenario?.title ?? 'sequence trace'}.`,
+          confidence: stepWithFile?.file_path ? 'verified' : 'inferred',
+        });
+        return;
+      }
+
+      // 4. Label / first-line text match fallback
+      const cleanText = text.split(/[\r\n]/)[0]?.trim() ?? '';
+      if (cleanText) {
+        const byLabel =
+          diagram.nodes.find((n) => n.label === cleanText) ||
+          diagram.nodes.find(
+            (n) => cleanText.startsWith(n.label) || safeId(n.label) === safeId(cleanText)
+          );
+        if (byLabel) {
+          void handleSelectNode(byLabel);
+        }
+      }
+    },
+    [diagram, activeScenario, handleSelectNode]
+  );
   const selectedNodeIndex =
     diagram && selectedNode ? diagram.nodes.findIndex((node) => node.id === selectedNode.id) : -1;
   const selectedFileMeta = useMemo(
@@ -998,196 +1107,201 @@ export function DiagramExplorerPanel({
   return (
     <div className="flex h-full flex-col bg-[#0B0D10]">
       {/* Diagram Category Switcher + Controls */}
-      <div className="relative z-30 border-b border-[#232832] bg-[#111419] px-4 py-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1 overflow-x-auto">
-            {DIAGRAM_TABS.map((tab) => {
-              const active = activeDiagramType === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => handleChangeDiagramType(tab.id)}
-                  className={`rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-sky-500/15 text-sky-300'
-                      : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="relative w-44">
-              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
-              <input
-                type="text"
-                value={diagramSearch}
-                onChange={(e) => setDiagramSearch(e.target.value)}
-                placeholder="Find node or file..."
-                className="w-full rounded border border-[#232832] bg-[#0B0D10] py-1 pl-7 pr-2 text-[11px] text-[#E6E9EF] placeholder-[#6B7280] focus:border-sky-500/60 focus:outline-none"
-              />
-            </div>
-
-
-
-            {diagram?.mermaidCode && !isMermaidOnly && (
-              <div className="flex items-center rounded border border-[#232832] bg-[#0B0D10] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('interactive')}
-                  className={`rounded px-2 py-0.5 text-[11px] cursor-pointer ${
-                    viewMode === 'interactive' ? 'bg-[#1A1F28] text-[#E6E9EF]' : 'text-[#6B7280]'
-                  }`}
-                >
-                  Interactive
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('mermaid')}
-                  className={`rounded px-2 py-0.5 text-[11px] cursor-pointer ${
-                    viewMode === 'mermaid' ? 'bg-[#1A1F28] text-[#E6E9EF]' : 'text-[#6B7280]'
-                  }`}
-                >
-                  Mermaid
-                </button>
+      {displayMode === 'diagrams' && (
+        <>
+          <div className="relative z-30 border-b border-[#232832] bg-[#111419] px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 overflow-x-auto">
+                {DIAGRAM_TABS.map((tab) => {
+                  const active = activeDiagramType === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => handleChangeDiagramType(tab.id)}
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-sky-500/15 text-sky-300'
+                          : 'text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-[#E6E9EF]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
               </div>
-            )}
 
-            <button
-              type="button"
-              onClick={() => setShowGraphHelp((p) => !p)}
-              className={`flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                showGraphHelp
-                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-                  : 'border-[#232832] text-[#9CA3AF] hover:text-[#E6E9EF]'
-              }`}
-              title="Learn what lines, nodes, and confidence levels mean"
-            >
-              <Info className="h-3 w-3" />
-              <span>How to Read Graphs</span>
-            </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="relative w-44">
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+                  <input
+                    type="text"
+                    value={diagramSearch}
+                    onChange={(e) => setDiagramSearch(e.target.value)}
+                    placeholder="Find node or file..."
+                    className="w-full rounded border border-[#232832] bg-[#0B0D10] py-1 pl-7 pr-2 text-[11px] text-[#E6E9EF] placeholder-[#6B7280] focus:border-sky-500/60 focus:outline-none"
+                  />
+                </div>
 
-            {diagram && (
-              <div ref={exportMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowExportMenu((p) => !p)}
-                  aria-expanded={showExportMenu}
-                  aria-haspopup="menu"
-                  className="flex items-center gap-1 rounded border border-[#232832] bg-[#141820] px-2.5 py-1 text-[11px] font-medium text-[#E6E9EF] hover:border-sky-500/50 cursor-pointer"
-                  title="Export diagram data or mermaid markup"
-                >
-                  <Download className="h-3 w-3 text-sky-400" />
-                  <span>Export</span>
-                </button>
-
-                {showExportMenu && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-[#9ec6dc] bg-[#eef7fc] p-1 shadow-2xl z-50 space-y-1 dark:border-white/15 dark:bg-[#141417]"
-                  >
+                {diagram?.mermaidCode && !isMermaidOnly && (
+                  <div className="flex items-center rounded border border-[#232832] bg-[#0B0D10] p-0.5">
                     <button
                       type="button"
-                      role="menuitem"
-                      onClick={handleExportPng}
-                      className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#132834] hover:bg-[#cde7f5] dark:text-zinc-200 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                      onClick={() => setViewMode('interactive')}
+                      className={`rounded px-2 py-0.5 text-[11px] cursor-pointer ${
+                        viewMode === 'interactive' ? 'bg-[#1A1F28] text-[#E6E9EF]' : 'text-[#6B7280]'
+                      }`}
                     >
-                      <span>PNG Image (.png)</span>
-                      <span className="font-mono text-[10px] text-[#466373] dark:text-zinc-400">Raster</span>
+                      Interactive
                     </button>
                     <button
                       type="button"
-                      role="menuitem"
-                      onClick={handleExportSvg}
-                      className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#132834] hover:bg-[#cde7f5] dark:text-zinc-200 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                      onClick={() => setViewMode('mermaid')}
+                      className={`rounded px-2 py-0.5 text-[11px] cursor-pointer ${
+                        viewMode === 'mermaid' ? 'bg-[#1A1F28] text-[#E6E9EF]' : 'text-[#6B7280]'
+                      }`}
                     >
-                      <span>SVG Vector (.svg)</span>
-                      <span className="font-mono text-[10px] text-[#466373] dark:text-zinc-400">Vector</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleExportJson}
-                      className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#132834] hover:bg-[#cde7f5] dark:text-zinc-200 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
-                    >
-                      <span>Graph Data (.json)</span>
-                      <span className="font-mono text-[10px] text-[#466373] dark:text-zinc-400">Schema</span>
+                      Mermaid
                     </button>
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowGraphHelp((p) => !p)}
+                  className={`flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    showGraphHelp
+                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                      : 'border-[#232832] text-[#9CA3AF] hover:text-[#E6E9EF]'
+                  }`}
+                  title="Learn what lines, nodes, and confidence levels mean"
+                >
+                  <Info className="h-3 w-3" />
+                  <span>How to Read Graphs</span>
+                </button>
+
+                {diagram && (
+                  <div ref={exportMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowExportMenu((p) => !p)}
+                      aria-expanded={showExportMenu}
+                      aria-haspopup="menu"
+                      className="flex items-center gap-1 rounded border border-[#232832] bg-[#141820] px-2.5 py-1 text-[11px] font-medium text-[#E6E9EF] hover:border-sky-500/50 cursor-pointer"
+                      title="Export diagram data or mermaid markup"
+                    >
+                      <Download className="h-3 w-3 text-sky-400" />
+                      <span>Export</span>
+                    </button>
+
+                    {showExportMenu && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-[#9ec6dc] bg-[#eef7fc] p-1 shadow-2xl z-50 space-y-1 dark:border-white/15 dark:bg-[#141417]"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleExportPng}
+                          className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#132834] hover:bg-[#cde7f5] dark:text-zinc-200 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                        >
+                          <span>PNG Image (.png)</span>
+                          <span className="font-mono text-[10px] text-[#466373] dark:text-zinc-400">Raster</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleExportSvg}
+                          className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#132834] hover:bg-[#cde7f5] dark:text-zinc-200 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                        >
+                          <span>SVG Vector (.svg)</span>
+                          <span className="font-mono text-[10px] text-[#466373] dark:text-zinc-400">Vector</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleExportJson}
+                          className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs text-[#132834] hover:bg-[#cde7f5] dark:text-zinc-200 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                        >
+                          <span>Graph Data (.json)</span>
+                          <span className="font-mono text-[10px] text-[#466373] dark:text-zinc-400">Schema</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {diagram && (
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
+                <span>{diagram.subtitle}</span>
+                <span className="font-mono tabular-nums text-[#6B7280]">
+                  {diagram.nodes.length} nodes · {diagram.edges.length} edges
+                </span>
               </div>
             )}
           </div>
-        </div>
 
-        {diagram && (
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
-            <span>{diagram.subtitle}</span>
-            <span className="font-mono tabular-nums text-[#6B7280]">
-              {diagram.nodes.length} nodes · {diagram.edges.length} edges
-            </span>
-          </div>
-        )}
-      </div>
-
-      {exportError && (
-        <div
-          role="alert"
-          className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 shrink-0"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{exportError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setExportError(null)}
-            className="rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-rose-500/20 cursor-pointer shrink-0"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {showGraphHelp && (
-        <div className="border-b border-[#232832] bg-[#0D1015] px-4 py-3 text-xs text-[#D1D5DB] space-y-2 shrink-0">
-          <div className="flex items-center justify-between font-semibold text-[#F3F4F6]">
-            <span>Knowledge Graph & Diagram Legend Guide</span>
-            <button
-              type="button"
-              onClick={() => setShowGraphHelp(false)}
-              className="text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+          {exportError && (
+            <div
+              role="alert"
+              className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 shrink-0"
             >
-              Close Guide
-            </button>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-            <div className="space-y-1.5 rounded border border-[#232832] bg-[#111419] p-2.5">
-              <div className="font-medium text-sky-300">Edge Lines (Connections)</div>
-              <ul className="space-y-1 text-[11px] text-[#9CA3AF] list-disc list-inside">
-                <li><strong className="text-[#E6E9EF]">Solid Lines:</strong> Direct, verified dependencies, imports, or direct function calls parsed from AST.</li>
-                <li><strong className="text-[#E6E9EF]">Dotted Lines:</strong> Inferred relationships, indirect data flows, asynchronous triggers, or heuristic connections.</li>
-              </ul>
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{exportError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExportError(null)}
+                className="rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-rose-500/20 cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
             </div>
-            <div className="space-y-1.5 rounded border border-[#232832] bg-[#111419] p-2.5">
-              <div className="font-medium text-sky-300">Confidence & Interaction</div>
-              <ul className="space-y-1 text-[11px] text-[#9CA3AF] list-disc list-inside">
-                <li><strong className="text-emerald-400">Verified (Green):</strong> Extracted directly from code AST / config.</li>
-                <li><strong className="text-amber-400">Inferred (Amber):</strong> Deduced via naming conventions or data patterns.</li>
-                <li><strong className="text-[#E6E9EF]">Actions:</strong> Click any node for details & functions; double-click to jump to source code.</li>
-              </ul>
+          )}
+
+          {showGraphHelp && (
+            <div className="border-b border-[#232832] bg-[#0D1015] px-4 py-3 text-xs text-[#D1D5DB] space-y-2 shrink-0">
+              <div className="flex items-center justify-between font-semibold text-[#F3F4F6]">
+                <span>Knowledge Graph & Diagram Legend Guide</span>
+                <button
+                  type="button"
+                  onClick={() => setShowGraphHelp(false)}
+                  className="text-[11px] text-[#9CA3AF] hover:text-[#E6E9EF] cursor-pointer"
+                >
+                  Close Guide
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1.5 rounded border border-[#232832] bg-[#111419] p-2.5">
+                  <div className="font-medium text-sky-300">Edge Lines (Connections)</div>
+                  <ul className="space-y-1 text-[11px] text-[#9CA3AF] list-disc list-inside">
+                    <li><strong className="text-[#E6E9EF]">Solid Lines:</strong> Direct, verified dependencies, imports, or direct function calls parsed from AST.</li>
+                    <li><strong className="text-[#E6E9EF]">Dotted Lines:</strong> Inferred relationships, indirect data flows, asynchronous triggers, or heuristic connections.</li>
+                  </ul>
+                </div>
+                <div className="space-y-1.5 rounded border border-[#232832] bg-[#111419] p-2.5">
+                  <div className="font-medium text-sky-300">Confidence & Interaction</div>
+                  <ul className="space-y-1 text-[11px] text-[#9CA3AF] list-disc list-inside">
+                    <li><strong className="text-emerald-400">Verified (Green):</strong> Extracted directly from code AST / config.</li>
+                    <li><strong className="text-amber-400">Inferred (Amber):</strong> Deduced via naming conventions or data patterns.</li>
+                    <li><strong className="text-[#E6E9EF]">Actions:</strong> Click any node for details & functions; double-click to jump to source code.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+          )}
+        </>
       )}
 
-      {/* Main Diagram Area + Inspector Drawer */}
+      {/* Main Diagram / Source Code Area + Persistent Nodes / Explanation Drawer */}
       <div className="relative flex flex-1 min-h-0">
-        {/* Visual Layer */}
+        {/* Visual or Source Code Layer */}
+        {displayMode !== 'diagrams' ? (
+          <div className="flex-1 min-w-0 h-full overflow-hidden">{codePanel}</div>
+        ) : (
         <div className="flex flex-col flex-1 min-w-0 h-full overflow-hidden">
           {drilldownModule && activeDiagramType === 'system_architecture' && (
             <div className="flex items-center justify-between gap-2 border-b border-[#232832] bg-[#0D1015] px-4 py-1.5 text-xs shrink-0">
@@ -1265,13 +1379,13 @@ export function DiagramExplorerPanel({
                   <div className="rounded-lg border border-[#232832] bg-[#111419] p-3 text-xs text-[#9CA3AF]">
                     {activeScenario.description}
                   </div>
-                  <MermaidDiagram code={activeScenario.mermaidCode} />
+                  <MermaidDiagram code={activeScenario.mermaidCode} onNodeClick={handleMermaidNodeClick} />
                 </>
               )}
             </div>
           ) : (isMermaidOnly || viewMode === 'mermaid') && diagram.mermaidCode ? (
             <div className="h-full overflow-auto p-4">
-              <MermaidDiagram code={diagram.mermaidCode} />
+              <MermaidDiagram code={diagram.mermaidCode} onNodeClick={handleMermaidNodeClick} />
             </div>
           ) : (
             <div ref={rfWrapperRef} className="relative h-full w-full">
@@ -1340,6 +1454,7 @@ export function DiagramExplorerPanel({
               onEdgeClick={(_evt, edge) => {
                 const ve = diagram.edges.find((de) => de.id === edge.id);
                 if (ve) {
+                  openNodesPanel();
                   setSelectedNode(null);
                   setHoveredNodeId(null);
                   onSelectGraphNode(null);
@@ -1360,14 +1475,52 @@ export function DiagramExplorerPanel({
           )}
           </div>
         </div>
+        )}
 
         {/* Explanation & Code Layer Inspector Drawer */}
-        {(selectedNode || selectedEdge || (diagram?.available && !loading && !error)) && (
-          <aside className="w-80 shrink-0 overflow-y-auto border-l border-[#232832] bg-[#111419] p-4">
-            {!selectedNode && !selectedEdge && diagram?.available && (
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-[#F3F4F6]">Nodes</h3>
-                {diagram.nodes.length > 0 ? (
+        {!isNodesCollapsed && (
+          <aside className="flex w-80 shrink-0 flex-col border-l border-[#232832] bg-[#111419]">
+            <div className="flex items-center justify-between gap-2 border-b border-[#232832] px-3.5 py-2.5 select-none shrink-0">
+              <h2 className="text-xs font-semibold text-[#E6E9EF]">
+                {selectedNode ? 'Node Explanation' : selectedEdge ? 'Connection Details' : 'Nodes'}
+              </h2>
+              <div className="flex items-center gap-2">
+                {selectedNode || selectedEdge ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedNode(null);
+                      setSelectedEdge(null);
+                      setHoveredNodeId(null);
+                      onSelectGraphNode(null);
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[11px] text-[#9CA3AF] hover:bg-[#1A1F28] hover:text-sky-300 transition-colors cursor-pointer"
+                  >
+                    All Nodes
+                  </button>
+                ) : diagram ? (
+                  <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+                    {diagram.nodes.length} nodes
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={handleToggleNodes}
+                  title="Collapse Nodes Panel"
+                  aria-label="Collapse Nodes Panel"
+                  className="rounded p-1 text-[#6B7280] hover:bg-[#1A1F28] hover:text-[#E6E9EF] cursor-pointer"
+                >
+                  <PanelLeft className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4">
+            {!selectedNode && !selectedEdge && (
+              <div className="space-y-2">
+                {loading ? (
+                  <p className="text-xs text-[#9CA3AF]">Loading nodes...</p>
+                ) : diagram?.available && diagram.nodes.length > 0 ? (
                   <div className="space-y-2">
                     {diagram.nodes.map((node) => (
                       <button
@@ -1676,6 +1829,7 @@ export function DiagramExplorerPanel({
                 </button>
               </div>
             )}
+            </div>
           </aside>
         )}
       </div>
