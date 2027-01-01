@@ -35,7 +35,12 @@ export function LandingPage() {
 
   const [repoUrl, setRepoUrl] = useState('');
   const [repositories, setRepositories] = useState<RepositoryRecord[]>([]);
-  const [repoLimit, setRepoLimit] = useState<{ used: number; limit: number; reached: boolean } | null>(null);
+  const [repoLimit, setRepoLimit] = useState<{
+    used: number;
+    limit: number;
+    reached: boolean;
+    unlimited?: boolean;
+  } | null>(null);
   const [activeImport, setActiveImport] = useState<RepositoryRecord | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -88,7 +93,7 @@ export function LandingPage() {
       if (res.ok) {
         const json = await safeJson<{
           repositories: RepositoryRecord[];
-          repoLimit?: { used: number; limit: number; reached: boolean };
+          repoLimit?: { used: number; limit: number; reached: boolean; unlimited?: boolean };
         }>(res);
         setRepositories(json.repositories);
         setRepoLimit(json.repoLimit ?? null);
@@ -442,7 +447,7 @@ export function LandingPage() {
                     : 'border-sky-500/30 bg-sky-500/10 text-sky-400'
                 }`}
               >
-                {freeRepoUsed}/{freeRepoLimit} free repo
+                {repoLimit?.unlimited ? 'Admin · Unlimited' : `${freeRepoUsed}/${freeRepoLimit} free repo`}
               </span>
             </div>
 

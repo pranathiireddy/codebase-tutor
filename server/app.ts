@@ -938,7 +938,8 @@ app.post(
 );
 
 app.get('/api/auth/me', requireAuth, (_req: Request, res: Response) => {
-  res.json({ user: getRequestUser(res) });
+  const user = getRequestUser(res);
+  res.json({ user: user && isUnlimitedUser(user) ? { ...user, role: 'Admin' } : user });
 });
 
 app.post('/api/auth/change-password', requireAuth, async (req: Request, res: Response) => {
@@ -1211,12 +1212,13 @@ function getUserCustomRepositoryIds(userId: string): Set<string> {
 app.get('/api/repositories', optionalAuth, (_req: Request, res: Response) => {
   const user = getRequestUser(res);
   const used = user ? getUserCustomRepositoryIds(user.id).size : 0;
+  const unlimited = user ? isUnlimitedUser(user) : false;
   res.json({
     repositories: listRepositories(user?.id),
     featuredDemoUrl: PONYTAIL_REPO_URL,
     repoLimit: user
-      ? isUnlimitedUser(user)
-        ? { used, limit: 1000, reached: false }
+      ? unlimited
+        ? { used, limit: 1000, reached: false, unlimited: true }
         : { used, limit: FREE_CUSTOM_REPO_LIMIT, reached: used >= FREE_CUSTOM_REPO_LIMIT }
       : undefined,
   });
@@ -2334,6 +2336,7 @@ app.get('/api/repositories/:id/interviews', requireAuth, (req: Request, res: Res
       used,
       limit: unlimited ? 1000 : FREE_MOCK_TEST_LIMIT,
       reached: !unlimited && used >= FREE_MOCK_TEST_LIMIT,
+      ...(unlimited ? { unlimited: true } : {}),
     },
   });
 });
@@ -2437,6 +2440,7 @@ app.post('/api/interviews', requireAuth, aiAndKeyLimiter, async (req: Request, r
         used: nextUsed,
         limit: unlimitedUser ? 1000 : FREE_MOCK_TEST_LIMIT,
         reached: !unlimitedUser && nextUsed >= FREE_MOCK_TEST_LIMIT,
+        ...(unlimitedUser ? { unlimited: true } : {}),
       },
     });
   } catch (err) {

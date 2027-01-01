@@ -1484,6 +1484,21 @@ describe('reliability and parser safety fixes', () => {
     ).toBe('created');
     expect(isUnlimitedUser({ id: verifiedId, email: adminEmail })).toBe(true);
 
+    // A user with a different primary email who linked Google OAuth for the admin email is also recognized as admin.
+    const linkedUser = await insertTestUser('primary-other@example.com');
+    expect(
+      database.linkOAuthAccount({
+        id: crypto.randomUUID(),
+        userId: linkedUser.id,
+        provider: 'google',
+        providerUserId: 'g-admin-linked',
+        providerLogin: adminEmail,
+        avatarUrl: null,
+        now: Date.now(),
+      })
+    ).toBe(true);
+    expect(isUnlimitedUser({ id: linkedUser.id, email: linkedUser.email })).toBe(true);
+
     const other = await insertTestUser('not-admin@example.com');
     expect(isUnlimitedUser({ id: other.id, email: other.email })).toBe(false);
   });

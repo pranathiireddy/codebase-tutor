@@ -340,7 +340,12 @@ export function InterviewPanel({
   const [mockLevel, setMockLevel] = useState<InterviewLevel>('mid');
   const [mockMaxQuestions, setMockMaxQuestions] = useState<number>(5);
   const [mockSessions, setMockSessions] = useState<InterviewSessionRecord[]>([]);
-  const [mockTestLimit, setMockTestLimit] = useState<{ used: number; limit: number; reached: boolean } | null>(null);
+  const [mockTestLimit, setMockTestLimit] = useState<{
+    used: number;
+    limit: number;
+    reached: boolean;
+    unlimited?: boolean;
+  } | null>(null);
   const [loadingMockHistory, setLoadingMockHistory] = useState(false);
   const [activeMockSession, setActiveMockSession] = useState<InterviewSessionRecord | null>(null);
   const [pendingRestoreChatId, setPendingRestoreChatId] = useState<string | null>(
@@ -487,7 +492,7 @@ export function InterviewPanel({
       if (res.ok) {
         const json = await safeJson<{
           sessions?: InterviewSessionRecord[];
-          mockTestLimit?: { used: number; limit: number; reached: boolean };
+          mockTestLimit?: { used: number; limit: number; reached: boolean; unlimited?: boolean };
         }>(res);
         const list = json.sessions ?? [];
         setMockSessions(list);
@@ -1480,7 +1485,9 @@ export function InterviewPanel({
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-[#F3F4F6]">Start Mock Interview</h3>
                 <span className="shrink-0 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-400">
-                  {mockTestLimit ? `${Math.min(mockTestLimit.used, mockTestLimit.limit)}/${mockTestLimit.limit}` : '0/1'} free test
+                  {mockTestLimit?.unlimited
+                    ? 'Admin · Unlimited'
+                    : `${mockTestLimit ? `${Math.min(mockTestLimit.used, mockTestLimit.limit)}/${mockTestLimit.limit}` : '0/1'} free test`}
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed text-[#9CA3AF]">
