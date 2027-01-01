@@ -210,7 +210,7 @@ export function createApp(): express.Express {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
     next();
   });
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -754,6 +754,8 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     service: 'codebase-tutor',
+    commit: process.env.RENDER_GIT_COMMIT ? process.env.RENDER_GIT_COMMIT.slice(0, 7) : undefined,
+    branch: process.env.RENDER_GIT_BRANCH || undefined,
     uptimeSec: Math.round(process.uptime()),
     memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
     ...getRepoStoreStats(),

@@ -63,19 +63,29 @@ jobs:
             exit 1
           fi
 
-          echo "Pointing Render service ${RENDER_SERVICE_ID} branch to ${GITHUB_REF_NAME}..."
-          BRANCH_PAYLOAD=$(node -e 'console.log(JSON.stringify({ branch: process.argv[1], autoDeploy: "no" }));' "${GITHUB_REF_NAME}")
-          BRANCH_RESP=$(curl -sS -w "\n%{http_code}" -X PATCH \
+          SVC_INFO=$(curl -sS --fail \
             "https://api.render.com/v1/services/${RENDER_SERVICE_ID}" \
             -H "Authorization: Bearer ${RENDER_API_KEY}" \
-            -H "Accept: application/json" \
-            -H "Content-Type: application/json" \
-            -d "${BRANCH_PAYLOAD}")
-          BRANCH_CODE=$(echo "${BRANCH_RESP}" | tail -n1)
-          BRANCH_BODY=$(echo "${BRANCH_RESP}" | sed '$d')
-          if [ "${BRANCH_CODE}" -lt 200 ] || [ "${BRANCH_CODE}" -ge 300 ]; then
-            echo "::error::Failed to update Render service branch to ${GITHUB_REF_NAME} (HTTP ${BRANCH_CODE}): ${BRANCH_BODY}"
-            exit 1
+            -H "Accept: application/json")
+          CURRENT_BRANCH=$(node -e 'const d = JSON.parse(process.argv[1]); const s = d.service || d; console.log(s.branch || "");' "${SVC_INFO}")
+          echo "::notice::Render service current branch=${CURRENT_BRANCH}, target=${GITHUB_REF_NAME}, targetCommit=${GITHUB_SHA}"
+
+          if [ "${CURRENT_BRANCH}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Pointing Render service ${RENDER_SERVICE_ID} branch from ${CURRENT_BRANCH} to ${GITHUB_REF_NAME}..."
+            BRANCH_PAYLOAD=$(node -e 'console.log(JSON.stringify({ branch: process.argv[1], autoDeploy: "no" }));' "${GITHUB_REF_NAME}")
+            BRANCH_RESP=$(curl -sS -w "\n%{http_code}" -X PATCH \
+              "https://api.render.com/v1/services/${RENDER_SERVICE_ID}" \
+              -H "Authorization: Bearer ${RENDER_API_KEY}" \
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json" \
+              -d "${BRANCH_PAYLOAD}")
+            BRANCH_CODE=$(echo "${BRANCH_RESP}" | tail -n1)
+            BRANCH_BODY=$(echo "${BRANCH_RESP}" | sed '$d')
+            if [ "${BRANCH_CODE}" -lt 200 ] || [ "${BRANCH_CODE}" -ge 300 ]; then
+              echo "::error::Failed to update Render service branch to ${GITHUB_REF_NAME} (HTTP ${BRANCH_CODE}): ${BRANCH_BODY}"
+              exit 1
+            fi
+            sleep 4
           fi
 
           echo "Triggering Render deploy for service ${RENDER_SERVICE_ID} (commit ${GITHUB_SHA} on ${GITHUB_REF_NAME})..."
@@ -94,7 +104,9 @@ jobs:
             exit 1
           fi
 
-          DEPLOY_ID=$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.id || (d.deploy && d.deploy.id) || "");' "${BODY}")
+          DEPLOY_ID=$(node -e 'const d = JSON.parse(process.argv[1]); const dep = d.deploy || d; console.log(dep.id || "");' "${BODY}")
+          DEPLOY_COMMIT=$(node -e 'const d = JSON.parse(process.argv[1]); const dep = d.deploy || d; console.log((dep.commit && dep.commit.id) || "");' "${BODY}")
+          echo "::notice::Triggered Render deploy id=${DEPLOY_ID} commit=${DEPLOY_COMMIT} (expected=${GITHUB_SHA})"
           if [ -z "${DEPLOY_ID}" ]; then
             echo "::error::Render API response did not contain a deploy ID: ${BODY}"
             exit 1
